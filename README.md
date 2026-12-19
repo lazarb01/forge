@@ -1,14 +1,27 @@
-# FORGE
-Private, local-first personal discipline log. No accounts, analytics, CDN or backend.
+# Disciplina (repo: forge)
 
-## Local test (Mac)
-Unzip FORGE.zip, then `cd ~/Downloads/forge && python3 -m http.server 8003`. Open http://localhost:8003. Create a passphrase and choose your start date. Settings (gear) sets weekly drinking/spending and training targets. Use dummy entries for testing.
+Private, local-first discipline log: alcohol-free streak, training (gym, BJJ, run), daily check-ins, calendar and insights.
+No accounts, no backend, no analytics, no external scripts.
 
-## GitHub Pages
-Create a public repository named forge containing these files only. Enable Settings → Pages → Deploy from a branch → main / root. Open the published HTTPS URL in Safari and use Share → Add to Home Screen. Create your private log there. Localhost and the published site have separate storage. No Supabase required.
+## Run locally (Mac)
+    pkill -f 'python.*-m http.server'; cd ~/Downloads/forge && python3 -m http.server 8000
+Open http://localhost:8000. Localhost and the published site have separate storage.
 
-## Privacy and backup
-Records are encrypted with AES-GCM and a key derived from the passphrase using PBKDF2-SHA256 (600,000 iterations, random salt). Ciphertext is stored in localStorage; the key and unlocked records exist in memory. Lock manually or close/reload the app. This is not an audited security product: a compromised device, malicious site update, or someone using the unlocked app can access records. Use a strong unique passphrase and device lock. No automatic synchronization or password recovery. Browser storage may be cleared or evicted. Settings → Backup creates an encrypted .forge file; keep it somewhere safe. Restore requires its original passphrase. Never commit backups to GitHub. No migration from ClearDays is provided.
+## Publish
+    cd ~/Downloads/forge && git add . && git commit -m "Update Disciplina" && git push
+GitHub Pages: https://lazarb01.github.io/forge/
 
-## Features
-Alcohol-free timer, estimated weekly-habit savings/drinks avoided, streak history, gym/BJJ/run sessions, weekly targets, monthly/yearly calendar, searchable journal, five optional daily ratings, trend charts and training/rest mood comparison. Exercise details and techniques are free-text, not a structured exercise database. Calendar alcohol-free status is inferred from recorded streaks. No automatic health or workout sensor integration.
+## Data and security
+- Records live in localStorage under the key `forge-v1` as `{salt, iv, data}` (base64).
+- Encryption: AES-GCM-256 with a fresh 12-byte IV per save; key from the passphrase via PBKDF2-SHA256, 600,000 iterations, 16-byte random salt. The key is non-extractable and only in memory.
+- Lock removes the key from memory. The app auto-locks after 5 minutes in the background. While unlocked, anyone holding the phone can read it.
+- Records carry `schemaVersion`. `migrate()` in app.js upgrades older records on unlock; it is idempotent and never deletes records. Before the first migration and before any restore, an encrypted copy of the previous records is kept under `forge-v1-safety-*`.
+- Backup (Settings → Create backup) is an exact copy of the encrypted record (`.forge`). It opens only with the passphrase that was active when it was made. Backups from every earlier version restore.
+- Never commit `.forge` files or any personal data.
+
+## Releasing a new version
+Bump `APP_VERSION` in app.js, `VERSION` in sw.js and the `?v=` query strings in index.html together.
+The service worker is network-first, keeps an offline copy and only deletes `forge-shell-*` caches. It never touches records.
+
+## Not tested
+No independent security audit. Tested in desktop Chrome with an iPhone-sized viewport, not on a physical iPhone with Safari.
