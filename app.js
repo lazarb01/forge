@@ -1,18 +1,54 @@
 'use strict';
-/* DISCIPLINA (formerly FORGE) — private, local-first discipline log.
+/* DISCIPLINA (repo: forge) — private, local-first discipline log.
    DATA COMPATIBILITY: the storage key, the {salt,iv,data} envelope, PBKDF2-SHA256 600k -> AES-GCM-256
-   and the record structure are unchanged since v1. New fields are added only through migrate(). */
+   and all existing fields are unchanged since v1. New fields are added only through migrate(). */
 
-const APP_VERSION = '2.3.0';
-const KEY = 'forge-v1';                 // never rename: existing encrypted records live here
+const APP_VERSION = '2.4.0';
+const KEY = 'forge-v1';                   // never rename: existing encrypted records live here
 const SAFETY_PREFIX = 'forge-v1-safety-'; // encrypted copies kept before a migration or a restore
-const SCHEMA = 2;
+const SCHEMA = 3;
 const TYPES = ['Gym', 'BJJ', 'Run'];
 const TYPE_LABEL = { Gym: 'Strength', BJJ: 'Jiu-jitsu', Run: 'Run' };
 const METRICS = ['Mood', 'Energy', 'Sleep', 'Craving', 'Stress'];
 const HIGH_IS_BAD = ['Craving', 'Stress'];
 const MILESTONES = [1, 3, 7, 14, 30, 60, 90, 180, 365, 500, 730, 1000, 1461, 1826];
-const DAY_MS = 86400000, WEEK_MS = 7 * DAY_MS, AUTOLOCK_MS = 5 * 60000, EVENING_HOUR = 22;
+const MIN = 60000, HOUR = 3600000, DAY_MS = 86400000, WEEK_MS = 7 * DAY_MS, AUTOLOCK_MS = 5 * MIN, EVENING_HOUR = 22;
+const KINDS = ['alcohol', 'smoking'];
+const KIND = {
+  alcohol: { label: 'Alcohol', free: 'Alcohol-free', event: 'Alcohol recorded', slip: 'Record alcohol use', unit: 'drink' },
+  smoking: { label: 'Smoking', free: 'Smoke-free', event: 'Smoking recorded', slip: 'Record smoking', unit: 'cigarette' },
+};
+const UNITS = {
+  blocks: { label: 'Study blocks', hint: '1 block = 90 min', one: 'block', many: 'blocks', chips: [1, 2, 3, 4] },
+  tasks: { label: 'Tasks', hint: 'problems, exercises', one: 'task', many: 'tasks', chips: [5, 10, 20, 30] },
+  pages: { label: 'Pages', hint: 'from notes or a book', one: 'page', many: 'pages', chips: [5, 10, 20, 50] },
+};
+
+/* Health timeline. Population-level findings from public-health sources; wording keeps their limits. */
+const HEALTH = {
+  smoking: [
+    { at: 20 * MIN, when: '20 minutes', text: 'Heart rate and blood pressure drop.', src: 'WHO' },
+    { at: 12 * HOUR, when: '12 hours', text: 'Carbon monoxide in the blood falls to a normal level.', src: 'WHO' },
+    { at: 1 * DAY_MS, when: '1 day', text: 'Nicotine in the blood falls toward zero within a day to a few days.', src: 'American Cancer Society' },
+    { at: 3 * DAY_MS, when: '3 days', text: 'Withdrawal usually peaks in the first 3 days, then eases over the first month.', src: 'US National Cancer Institute' },
+    { at: 14 * DAY_MS, when: '2 weeks', text: 'Between 2 and 12 weeks, circulation improves and lung function increases.', src: 'WHO' },
+    { at: 30 * DAY_MS, when: '1 month', text: 'For most people, withdrawal symptoms have faded by the end of the first month.', src: 'US National Cancer Institute' },
+    { at: 60 * DAY_MS, when: '2 months', text: 'Between 1 and 9 months, coughing and shortness of breath decrease.', src: 'WHO' },
+    { at: 365 * DAY_MS, when: '1 year', text: 'Risk of coronary heart disease is about half that of a smoker.', src: 'WHO' },
+    { at: 5 * 365 * DAY_MS, when: '5 years', text: 'Stroke risk falls to that of a non-smoker 5 to 15 years after quitting.', src: 'WHO' },
+    { at: 10 * 365 * DAY_MS, when: '10 years', text: 'Lung cancer risk is about half that of a smoker.', src: 'WHO' },
+    { at: 15 * 365 * DAY_MS, when: '15 years', text: 'Risk of coronary heart disease is that of a non-smoker.', src: 'WHO' },
+  ],
+  alcohol: [
+    { at: 1 * DAY_MS, when: '1 day', text: 'After long, heavy drinking, withdrawal often peaks 24–48 hours after the last drink. Confusion, hallucinations or seizures need urgent medical care.', src: 'Harvard Health' },
+    { at: 4 * DAY_MS, when: '4 days', text: 'Mild withdrawal usually lasts no more than 3 days after it starts.', src: 'Carlat Report (clinical fact sheet)' },
+    { at: 14 * DAY_MS, when: '2 weeks', text: 'Alcohol-related fatty liver is reversible; after about 2 weeks without alcohol the liver should return to normal.', src: 'NHS inform' },
+    { at: 30 * DAY_MS, when: '1 month', text: 'In regular drinkers, one month off alcohol lowered insulin resistance, blood pressure and weight on average.', src: 'BMJ Open, 2018' },
+    { at: 90 * DAY_MS, when: '3 months', text: 'With several months off alcohol, a fatty liver can fully heal its damaged cells.', src: 'British Liver Trust' },
+    { at: 180 * DAY_MS, when: '6 months', text: 'After heavy drinking, DNA damage in blood cells decreases within a few months to several years of stopping.', src: 'IARC (WHO cancer agency)' },
+    { at: 365 * DAY_MS, when: '1 year', text: 'Stopping alcohol lowers the risk of mouth and oesophageal cancer; long-term cessation shows the clearest effect.', src: 'IARC (WHO cancer agency)' },
+  ],
+};
 
 const $ = s => document.querySelector(s);
 const app = $('#app'), nav = $('#nav'), modal = $('#modal'), toastEl = $('#toast');
@@ -20,6 +56,7 @@ const enc = new TextEncoder(), dec = new TextDecoder();
 
 let state = null, key = null, salt = null, queue = Promise.resolve();
 let view = 'Today', month = new Date(), yearMode = false, period = 30, search = '', trainFilter = 'All', hiddenAt = 0;
+let heroKind = null, historyMode = 'calendar';
 
 /* ---------- utilities ---------- */
 const pad = n => String(n).padStart(2, '0');
@@ -32,26 +69,33 @@ const daysBetween = (a, b) => Math.round((utc(a) - utc(b)) / DAY_MS);
 const weekStartOf = d => shift(d, -((parse(d).getDay() + 6) % 7));
 const weekStart = () => weekStartOf(today());
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const num = (v, d = 0) => { const n = Number(v); return v !== '' && v !== null && Number.isFinite(n) ? n : d; };
+const num = (v, d = 0) => { const n = Number(v); return v !== '' && v !== null && v !== undefined && Number.isFinite(n) ? n : d; };
 const nf = n => Math.round(n).toLocaleString('en-GB');
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const fmt = d => parse(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const fmtShort = d => parse(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 const fmtLong = d => parse(d).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+const fmtDay = d => parse(d).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
 const toLocalInput = iso => { const d = new Date(iso); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 const hours = mins => (mins / 60).toFixed(1).replace(/\.0$/, '');
+const validDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const fmtIn = ms => ms < HOUR ? plural(Math.ceil(ms / MIN), 'minute') : ms < DAY_MS ? plural(Math.ceil(ms / HOUR), 'hour')
+  : ms < 120 * DAY_MS ? plural(Math.ceil(ms / DAY_MS), 'day') : ms < 730 * DAY_MS ? plural(Math.round(ms / (30.44 * DAY_MS)), 'month') : plural(Math.round(ms / (365.25 * DAY_MS)), 'year');
+const unitWord = (u, n) => n === 1 ? UNITS[u].one : UNITS[u].many;
+const n1 = n => Number.isInteger(n) ? String(n) : n.toFixed(1);
 
 const ic = (p, s = 22) => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${p}</svg>`;
 const I = {
   Today: ic('<path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/>'),
   Training: ic('<path d="M6.5 7v10M3.5 9.5v5M17.5 7v10M20.5 9.5v5M6.5 12h11"/>'),
-  Calendar: ic('<rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>'),
-  Journal: ic('<path d="M6 4h10a2 2 0 0 1 2 2v14H8a2 2 0 0 1-2-2z"/><path d="M6 18a2 2 0 0 1 2-2h10M10 8h5M10 11h4"/>'),
+  Study: ic('<path d="M3.5 9 12 5l8.5 4-8.5 4z"/><path d="M7 11v4.5c1.5 1.3 3.2 2 5 2s3.5-.7 5-2V11M20.5 9v5"/>'),
+  History: ic('<rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>'),
   Insights: ic('<path d="M5 19v-7M12 19V5M19 19v-5"/>'),
   settings: ic('<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>'),
   lock: ic('<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
   close: ic('<path d="M6 6l12 12M18 6 6 18"/>', 20),
   plus: ic('<path d="M12 5v14M5 12h14"/>', 24),
+  plusS: ic('<path d="M12 6v12M6 12h12"/>', 18),
   chev: ic('<path d="m9 6 6 6-6 6"/>', 18),
   left: ic('<path d="m15 6-6 6 6 6"/>', 20),
   right: ic('<path d="m9 6 6 6-6 6"/>', 20),
@@ -90,12 +134,15 @@ function safetyCopy(tag, overwrite = false) {
   } catch { /* storage full: the main record is untouched */ }
 }
 function fresh(start) {
-  return { schemaVersion: SCHEMA, start, drinks: 0, spend: 0, beerCalories: 215, goals: { Gym: 4, BJJ: 3, Run: 0 }, target: 90, training: [], journal: {}, drinking: [], previous: [], lastBackup: null };
+  return { schemaVersion: SCHEMA, start, drinks: 0, spend: 0, beerCalories: 215, goals: { Gym: 4, BJJ: 3, Run: 0 }, target: 90, training: [], journal: {}, drinking: [], previous: [], lastBackup: null,
+    tracks: { alcohol: true, smoking: false }, smoking: { start: null, perDay: 0, packPrice: 0, perPack: 20, target: 90, previous: [], relapses: [] }, exams: [] };
 }
+const isDateish = s => typeof s === 'string' && !isNaN(new Date(s));
 /* Idempotent: running it twice gives the same result. Never deletes records. */
 function migrate(s) {
   if (!s || typeof s !== 'object' || typeof s.start !== 'string' || isNaN(new Date(s.start))) throw Error('records');
   const before = JSON.stringify(s);
+  // --- schema 2 (v2.3)
   s.drinks = Math.max(0, num(s.drinks));
   s.spend = Math.max(0, num(s.spend));
   s.beerCalories = Math.max(0, num(s.beerCalories, 215));
@@ -111,7 +158,7 @@ function migrate(s) {
     if (!t || typeof t !== 'object') return t;
     const x = { ...t };
     const i = num(x.intensity, NaN);
-    x.intensity = i >= 1 && i <= 10 ? i : null;            // 0 was the old "not entered"
+    x.intensity = i >= 1 && i <= 10 ? i : null;
     if (x.type === 'BJJ') {
       x.style = x.style === 'Gi' || x.style === 'No-Gi' ? x.style : null;
       x.rounds = num(x.rounds, NaN); if (!Number.isFinite(x.rounds)) x.rounds = null;
@@ -129,19 +176,85 @@ function migrate(s) {
     j.tags = typeof j.tags === 'string' ? j.tags : '';
   }
   s.lastBackup = typeof s.lastBackup === 'string' ? s.lastBackup : null;
+  // --- schema 3 (v2.4): tracking choice, smoking, exams. Defaults keep v2.3 behaviour.
+  const tr = s.tracks && typeof s.tracks === 'object' ? s.tracks : {};
+  s.tracks = { ...tr, alcohol: tr.alcohol !== false, smoking: tr.smoking === true };
+  const sm = s.smoking && typeof s.smoking === 'object' ? s.smoking : {};
+  s.smoking = { ...sm,
+    start: isDateish(sm.start) ? sm.start : null,
+    perDay: Math.max(0, num(sm.perDay)), packPrice: Math.max(0, num(sm.packPrice)),
+    perPack: num(sm.perPack) > 0 ? num(sm.perPack) : 20, target: num(sm.target) > 0 ? num(sm.target) : 90,
+    previous: Array.isArray(sm.previous) ? sm.previous : [], relapses: Array.isArray(sm.relapses) ? sm.relapses : [] };
+  if (!s.smoking.start) s.tracks.smoking = false;
+  if (!Array.isArray(s.exams)) s.exams = [];
+  s.exams = s.exams.filter(e => e && typeof e === 'object').map(e => {
+    const x = { ...e };
+    if (!x.id) x.id = crypto.randomUUID();
+    x.name = typeof x.name === 'string' && x.name.trim() ? x.name : 'Exam';
+    if (!validDate(x.date)) x.date = today();
+    if (!UNITS[x.unit]) x.unit = 'blocks';
+    x.total = num(x.total) > 0 ? num(x.total) : null;
+    x.baseline = Math.max(0, num(x.baseline));
+    x.created = validDate(x.created) ? x.created : today();
+    x.archived = x.archived === true;
+    x.logs = (Array.isArray(x.logs) ? x.logs : []).filter(l => l && typeof l === 'object').map(l => ({ ...l, id: l.id || crypto.randomUUID(), date: validDate(l.date) ? l.date : x.created, amount: Math.max(0, num(l.amount)) }));
+    return x;
+  });
   s.schemaVersion = Math.max(SCHEMA, num(s.schemaVersion));
   return JSON.stringify(s) !== before;
 }
 
-/* ---------- derived values ---------- */
-const elapsed = () => Math.max(0, Date.now() - new Date(state.start));
-const soberDays = () => Math.floor(elapsed() / DAY_MS);
-const sessionsIn = (type, a, b) => state.training.filter(t => (!type || t.type === type) && t.date >= a && t.date <= b);
+/* ---------- streaks (alcohol uses the original v1 fields) ---------- */
+function K(kind) {
+  if (kind === 'smoking') {
+    const o = state.smoking;
+    return { kind, get start() { return o.start; }, set start(v) { o.start = v; }, get previous() { return o.previous; }, set previous(v) { o.previous = v; },
+      get events() { return o.relapses; }, set events(v) { o.relapses = v; }, get target() { return o.target; } };
+  }
+  return { kind, get start() { return state.start; }, set start(v) { state.start = v; }, get previous() { return state.previous; }, set previous(v) { state.previous = v; },
+    get events() { return state.drinking; }, set events(v) { state.drinking = v; }, get target() { return state.target; } };
+}
+const tracked = () => KINDS.filter(k => state.tracks[k] && (k === 'alcohol' || state.smoking.start));
+const elapsedK = k => Math.max(0, Date.now() - new Date(K(k).start));
+const daysK = k => Math.floor(elapsedK(k) / DAY_MS);
+const periodDays = p => Math.floor((new Date(p.end) - new Date(p.start)) / DAY_MS);
+function statusK(k, d) {
+  const r = K(k);
+  if (!r.start) return '';
+  if (r.events.includes(d)) return 'event';
+  if (d >= day(r.start) && d <= today()) return 'free';
+  return r.previous.some(p => d >= day(p.start) && d < day(p.end)) ? 'free' : '';
+}
+function dayStatus(d) {
+  const s = tracked().map(k => statusK(k, d));
+  return s.includes('event') ? 'drink' : s.includes('free') ? 'sober' : '';
+}
+function milestones(d, target) {
+  const all = [...new Set([...MILESTONES, target])].sort((a, b) => a - b);
+  return { next: all.find(m => m > d) ?? null, prev: [...all].reverse().find(m => m <= d) ?? 0, reached: MILESTONES.filter(m => m <= d) };
+}
+function health(k) {
+  const el = elapsedK(k), items = HEALTH[k];
+  const reached = items.filter(i => i.at <= el);
+  return { last: reached[reached.length - 1] || null, next: items.find(i => i.at > el) || null, el, reached: reached.length };
+}
+function factsFor(k) {
+  const f = [], el = elapsedK(k);
+  if (k === 'alcohol') {
+    if (state.spend > 0) f.push(['Saved', nf(el / WEEK_MS * state.spend), 'RSD']);
+    if (state.drinks > 0) f.push(['Beers skipped', nf(Math.floor(el / WEEK_MS * state.drinks)), ''], ['Kcal · 7 days', nf(weeklyCalories()), '']);
+  } else {
+    const s = state.smoking;
+    if (s.perDay > 0 && s.packPrice > 0) f.push(['Saved', nf(el / DAY_MS * s.perDay / s.perPack * s.packPrice), 'RSD']);
+    if (s.perDay > 0) f.push(['Cigarettes skipped', nf(Math.floor(el / DAY_MS * s.perDay)), '']);
+  }
+  return f;
+}
 const beerCalories = () => state.beerCalories ?? 215;
-const weeklyCalories = () => Math.round(Math.max(0, state.drinks) * beerCalories() * Math.min(1, elapsed() / WEEK_MS));
-const status = d => state.drinking.includes(d) ? 'drink'
-  : d >= day(state.start) && d <= today() ? 'sober'
-  : state.previous.some(p => d >= day(p.start) && d < day(p.end)) ? 'sober' : '';
+const weeklyCalories = () => Math.round(Math.max(0, state.drinks) * beerCalories() * Math.min(1, elapsedK('alcohol') / WEEK_MS));
+
+/* ---------- training helpers ---------- */
+const sessionsIn = (type, a, b) => state.training.filter(t => (!type || t.type === type) && t.date >= a && t.date <= b);
 const firstTraining = () => state.training.reduce((m, t) => !m || t.date < m ? t.date : m, null);
 const goalTypes = () => TYPES.filter(t => state.goals[t] > 0);
 function weekMet(ws) {
@@ -158,14 +271,59 @@ function goalRun() {
   for (let i = 0; i < 520 && ws >= stop && weekMet(ws); i++) { n++; ws = shift(ws, -7); }
   return n;
 }
-function milestones(d) {
-  const all = [...new Set([...MILESTONES, state.target])].sort((a, b) => a - b);
-  const next = all.find(m => m > d) ?? null;
-  const prev = [...all].reverse().find(m => m <= d) ?? 0;
-  return { next, prev, reached: MILESTONES.filter(m => m <= d) };
-}
 const ratingLine = j => METRICS.filter(m => j && j[m]).map(m => `${m} ${j[m]}`).join(' · ');
-const periodDays = p => Math.floor((new Date(p.end) - new Date(p.start)) / DAY_MS);
+
+/* ---------- exams ---------- */
+const upcomingExams = () => state.exams.filter(e => !e.archived && e.date >= today()).sort((a, b) => a.date.localeCompare(b.date));
+const pastExams = () => state.exams.filter(e => e.archived || e.date < today()).sort((a, b) => b.date.localeCompare(a.date));
+function examStats(e) {
+  const logged = e.logs.reduce((s, l) => s + l.amount, 0), done = e.baseline + logged;
+  const daysLeft = daysBetween(e.date, today());
+  const total = e.total, remaining = total ? Math.max(0, total - done) : null;
+  const pct = total ? Math.min(100, done / total * 100) : null;
+  const perDay = remaining && daysLeft > 0 ? remaining / daysLeft : null;
+  let pace = null, diff = 0;
+  if (total && daysLeft >= 0) {
+    const span = Math.max(1, daysBetween(e.date, e.created)), since = Math.min(span, Math.max(0, daysBetween(today(), e.created)));
+    const expected = e.baseline + (total - e.baseline) * since / span;
+    diff = done - expected;
+    pace = remaining === 0 ? 'done' : diff >= 0.5 ? 'ahead' : diff <= -0.5 ? 'behind' : 'on';
+  }
+  return { done, logged, daysLeft, total, remaining, pct, perDay, pace, diff };
+}
+function paceText(e, s) {
+  if (s.daysLeft === 0) return 'Exam today';
+  if (s.pace === 'done') return 'Target reached';
+  if (!s.total) return `${n1(s.done)} ${unitWord(e.unit, s.done)} done`;
+  const per = s.perDay ? `${n1(Math.round(s.perDay * 10) / 10)} ${unitWord(e.unit, 2)}/day needed` : '';
+  const p = s.pace === 'ahead' ? `ahead by ${n1(Math.round(s.diff))}` : s.pace === 'behind' ? `behind by ${n1(Math.round(-s.diff))}` : 'on pace';
+  return [per, p].filter(Boolean).join(' · ');
+}
+
+/* ---------- motivation: short, true lines from your own records ---------- */
+function insightLines() {
+  const out = [], t = today();
+  for (const k of tracked()) {
+    const d = daysK(k), r = K(k);
+    const longest = Math.max(d, ...r.previous.map(periodDays));
+    if (r.previous.length && d >= longest && d > 0) out.push(`Longest ${KIND[k].free.toLowerCase()} run on record: this one, ${d} days.`);
+    else if (r.previous.length) out.push(`${KIND[k].free} now: ${d} days. Your longest: ${longest}.`);
+    const ms = milestones(d, r.target);
+    if (ms.next && ms.next - d <= 7) out.push(`${ms.next} days ${KIND[k].free.toLowerCase()} in ${plural(ms.next - d, 'day')}.`);
+    const h = health(k);
+    if (h.next && h.next.at - h.el < 7 * DAY_MS) out.push(`In ${fmtIn(h.next.at - h.el)}: ${h.next.text.charAt(0).toLowerCase() + h.next.text.slice(1)}`);
+  }
+  const m = sessionsIn(null, t.slice(0, 7) + '-01', t);
+  if (m.length) out.push(`This month: ${plural(m.length, 'session')}, ${hours(m.reduce((s, x) => s + num(x.minutes), 0))} h of training.`);
+  const run = goalRun();
+  if (run > 1) out.push(`Weekly training target met ${run} weeks in a row.`);
+  const e = upcomingExams()[0];
+  if (e) { const s = examStats(e); if (s.total && s.daysLeft > 0) out.push(`${e.name}: ${n1(s.remaining)} ${unitWord(e.unit, s.remaining)} left, ${plural(s.daysLeft, 'day')} to go.`); }
+  const ck = Object.keys(state.journal).filter(d => d >= shift(t, -6) && d <= t).length;
+  if (ck >= 3) out.push(`Check-ins in the last 7 days: ${ck}.`);
+  return out;
+}
+const lineOfDay = () => { const l = insightLines(); return l.length ? l[utc(today()) / DAY_MS % l.length] : ''; };
 
 /* ---------- toast ---------- */
 let toastTimer, toastActions = [];
@@ -219,7 +377,7 @@ function lockScreen() {
         await save();
       }
       navigator.storage?.persist?.().catch(() => {});
-      view = 'Today'; render();
+      view = 'Today'; heroKind = null; render();
     } catch (x) {
       err.textContent = x.message; btn.disabled = false; btn.textContent = exists ? 'Unlock' : 'Create private log';
     }
@@ -233,12 +391,12 @@ async function lock() {
 }
 
 /* ---------- shell ---------- */
+const VIEWS = ['Today', 'Training', 'Study', 'History', 'Insights'];
 function render() {
   app.className = '';
   nav.hidden = false;
-  nav.innerHTML = ['Today', 'Training', 'Calendar', 'Journal', 'Insights'].map(v =>
-    `<button class="${view === v ? 'active' : ''}" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${I[v]}<span>${v}</span></button>`).join('');
-  const views = { Today: home, Training: training, Calendar: calendar, Journal: journal, Insights: insights };
+  nav.innerHTML = VIEWS.map(v => `<button class="${view === v ? 'active' : ''}" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${I[v]}<span>${v}</span></button>`).join('');
+  const views = { Today: home, Training: training, Study: study, History: history, Insights: insights };
   app.innerHTML = `<header class="top">
     <div class="brand">${MARK}<span>DISCIPLINA</span></div>
     <div class="top-actions">
@@ -249,16 +407,46 @@ function render() {
 }
 
 /* ---------- Today ---------- */
+function heroHtml() {
+  const kinds = tracked();
+  if (!kinds.length) return '';
+  if (!kinds.includes(heroKind)) heroKind = kinds[0];
+  const k = heroKind, r = K(k), d = daysK(k), ms = milestones(d, r.target);
+  const span = ms.next ? ms.next - ms.prev : 1, pct = ms.next ? Math.min(100, (d - ms.prev) / span * 100) : 100;
+  const facts = factsFor(k), h = health(k);
+  return `<section class="hero" aria-label="${KIND[k].free} streak">
+    ${kinds.length > 1 ? `<div class="seg hero-seg" role="tablist">${kinds.map(x => `<button role="tab" aria-selected="${x === k}" class="${x === k ? 'on' : ''}" data-act="hero" data-k="${x}">${KIND[x].free}<em>${daysK(x)}d</em></button>`).join('')}</div>` : `<p class="eyebrow">${KIND[k].free}</p>`}
+    <div class="counter"><span class="number" id="counter">${d}</span><span class="unit">${d === 1 ? 'day' : 'days'}</span></div>
+    <p class="clock" id="clock"></p>
+    ${ms.next ? `<div class="track" role="progressbar" aria-valuemin="${ms.prev}" aria-valuemax="${ms.next}" aria-valuenow="${d}" aria-label="Progress to ${ms.next} days"><i style="width:${pct}%"></i></div>
+    <div class="row small"><span>${ms.next === r.target ? 'Goal' : 'Next'} · ${ms.next} days</span><span>${plural(ms.next - d, 'day')} to go</span></div>` : ''}
+    ${facts.length ? `<div class="facts f${facts.length}">${facts.map(([l, v, u]) => `<div><small>${l}</small><b>${v}${u ? `<em>${u}</em>` : ''}</b></div>`).join('')}</div>`
+      : `<button class="linkrow" data-act="settings"><span>Add your old ${k === 'alcohol' ? 'weekly drinking' : 'daily smoking'} habit to see what you no longer spend</span>${I.chev}</button>`}
+    ${h.last || h.next ? `<button class="body-note" data-act="timeline" data-k="${k}">
+      <small class="eyebrow">${h.last ? `Your body · after ${esc(h.last.when)}` : `Your body · first change in ${esc(fmtIn(h.next.at - h.el))}`}</small><p>${esc((h.last || h.next).text)}</p>
+      <small class="src">${h.last ? esc(h.last.src) : esc(h.next.src)}${h.last && h.next ? ` · next in ${esc(fmtIn(h.next.at - h.el))}` : ''} ›</small></button>` : ''}
+  </section>`;
+}
+function examCard(e, compact = false) {
+  const s = examStats(e);
+  const quick = e.unit === 'blocks'
+    ? `<button class="btn small-btn" data-act="study1" data-id="${esc(e.id)}" aria-label="Add one study block to ${esc(e.name)}">${I.plusS}<span>1 block</span></button>`
+    : `<button class="btn small-btn" data-act="studylog" data-id="${esc(e.id)}" aria-label="Log ${esc(UNITS[e.unit].many)} for ${esc(e.name)}">${I.plusS}<span>Log ${esc(UNITS[e.unit].many)}</span></button>`;
+  return `<article class="exam ${compact ? 'compact' : ''} ${s.pace || ''}">
+    <button class="exam-main" data-act="exam" data-id="${esc(e.id)}" aria-label="Open ${esc(e.name)}">
+      <span class="exam-top"><b>${esc(e.name)}</b><small>${esc(fmtDay(e.date))}</small></span>
+      <span class="exam-count"><span class="num">${s.daysLeft}</span><span class="lbl">${s.daysLeft === 0 ? 'today' : s.daysLeft === 1 ? 'day left' : 'days left'}</span>
+        ${s.total ? `<span class="exam-done">${n1(s.done)} / ${n1(s.total)} ${unitWord(e.unit, s.total)}</span>` : `<span class="exam-done">${n1(s.done)} ${unitWord(e.unit, s.done)}</span>`}</span>
+      ${s.total ? `<span class="track" aria-hidden="true"><i style="width:${s.pct}%"></i></span>` : ''}
+      <small class="pace">${esc(paceText(e, s))}</small>
+    </button>
+    ${s.daysLeft >= 0 ? `<div class="exam-actions">${quick}</div>` : ''}
+  </article>`;
+}
 function home() {
-  const d = soberDays(), ms = milestones(d), t = today();
-  const logged = state.training.filter(x => x.date === t);
-  const j = state.journal[t];
+  const t = today(), logged = state.training.filter(x => x.date === t), j = state.journal[t];
   const evening = new Date().getHours() >= EVENING_HOUR && !j;
-  const span = ms.next ? ms.next - ms.prev : 1;
-  const pct = ms.next ? Math.min(100, (d - ms.prev) / span * 100) : 100;
-  const facts = [];
-  if (state.spend > 0) facts.push(['Saved', nf(elapsed() / WEEK_MS * state.spend), 'RSD']);
-  if (state.drinks > 0) facts.push(['Beers skipped', nf(Math.floor(elapsed() / WEEK_MS * state.drinks)), ''], ['Kcal · 7 days', nf(weeklyCalories()), '']);
+  const line = lineOfDay();
   const checkin = `<button class="checkin ${j ? 'done' : ''} ${evening ? 'evening' : ''}" data-act="note" data-date="${t}">
       <span class="ci-ico">${j ? I.check : ''}</span>
       <span class="ci-text"><b>${j ? 'Check-in done' : evening ? 'Evening check-in' : 'Daily check-in'}</b>
@@ -271,18 +459,13 @@ function home() {
     return `<div class="goalrow"><span>${TYPE_LABEL[x]}</span>${pips}<b class="${g && n >= g ? 'met' : ''}">${n}${g ? ' / ' + g : ''}</b></div>`;
   }).join('');
   const lb = state.lastBackup ? daysBetween(today(), day(state.lastBackup)) : null;
-  const records = state.training.length + Object.keys(state.journal).length;
+  const records = state.training.length + Object.keys(state.journal).length + state.exams.length;
   const backupDue = records >= 5 && (lb === null || lb >= 14);
+  const ex = upcomingExams();
+  const kinds = tracked();
   return `<p class="dateline">${esc(fmtLong(t))}</p>
-  <section class="hero" aria-label="Alcohol-free streak">
-    <p class="eyebrow">Alcohol-free</p>
-    <div class="counter"><span class="number" id="counter">${d}</span><span class="unit">${d === 1 ? 'day' : 'days'}</span></div>
-    <p class="clock" id="clock"></p>
-    ${ms.next ? `<div class="track" role="progressbar" aria-valuemin="${ms.prev}" aria-valuemax="${ms.next}" aria-valuenow="${d}" aria-label="Progress to ${ms.next} days"><i style="width:${pct}%"></i></div>
-    <div class="row small"><span>${ms.next === state.target ? 'Goal' : 'Next'} · ${ms.next} days</span><span>${plural(ms.next - d, 'day')} to go</span></div>` : ''}
-    ${facts.length ? `<div class="facts f${facts.length}">${facts.map(([l, v, u]) => `<div><small>${l}</small><b>${v}${u ? `<em>${u}</em>` : ''}</b></div>`).join('')}</div>`
-      : `<button class="linkrow" data-act="settings"><span>Add your old weekly habit to see money and beer not consumed</span>${I.chev}</button>`}
-  </section>
+  ${line ? `<p class="todayline">${esc(line)}</p>` : ''}
+  ${heroHtml()}
   ${evening ? checkin : ''}
   <section class="block">
     <div class="row head"><h2>Log training</h2><small>${logged.length ? plural(logged.length, 'session') + ' today' : 'One tap · undo available'}</small></div>
@@ -290,22 +473,23 @@ function home() {
     ${logged.map(x => `<button class="logline" data-act="edittrain" data-id="${esc(x.id)}"><span>${I.check}${esc(TYPE_LABEL[x.type] || x.type)}</span><small>${esc(x.minutes)} min${x.intensity ? ' · RPE ' + esc(x.intensity) : ''}</small>${I.chev}</button>`).join('')}
   </section>
   ${evening ? '' : checkin}
+  ${ex.length ? `<section class="block"><div class="row head"><h2>Next exam</h2>${ex.length > 1 ? `<button class="textbtn" data-view="Study">+${ex.length - 1} more ›</button>` : ''}</div>${examCard(ex[0], true)}</section>` : ''}
   <section class="block">
     <div class="row head"><h2>This week</h2>${goalRun() > 1 ? `<small>${goalRun()} weeks on target</small>` : ''}</div>
     ${weekRows || `<button class="linkrow" data-act="settings"><span>Set weekly training targets</span>${I.chev}</button>`}
   </section>
   ${backupDue ? `<button class="linkrow warn" data-act="backup"><span><b>Backup</b> · ${lb === null ? 'none yet on this device' : `last one ${lb} days ago`}</span>${I.chev}</button>` : ''}
-  <details class="quiet"><summary>Alcohol log</summary>
-    <p class="muted">Recording alcohol ends the current streak. Past periods stay in your history and can be corrected in Insights.</p>
-    <button class="btn danger-outline block" data-act="drink">Record alcohol use</button>
-  </details>`;
+  ${kinds.length ? `<details class="quiet"><summary>Record a slip</summary>
+    <p class="muted">Recording ends the current streak. Past periods stay in your history and can be corrected in Insights.</p>
+    ${kinds.map(k => `<button class="btn danger-outline block" data-act="slip" data-k="${k}">${KIND[k].slip}</button>`).join('')}
+  </details>` : ''}`;
 }
 function tick() {
-  if (!state || view !== 'Today') return;
-  const x = elapsed(), el = $('#counter');
+  if (!state || view !== 'Today' || !heroKind || !tracked().includes(heroKind)) return;
+  const x = elapsedK(heroKind), el = $('#counter');
   if (!el) return;
   el.textContent = String(Math.floor(x / DAY_MS));
-  $('#clock').textContent = `${pad(Math.floor(x / 3600000) % 24)} h  ${pad(Math.floor(x / 60000) % 60)} min  ${pad(Math.floor(x / 1000) % 60)} s`;
+  $('#clock').textContent = `${pad(Math.floor(x / HOUR) % 24)} h  ${pad(Math.floor(x / MIN) % 60)} min  ${pad(Math.floor(x / 1000) % 60)} s`;
 }
 setInterval(tick, 1000);
 
@@ -329,47 +513,65 @@ function training() {
     : `<div class="empty"><b>No sessions${trainFilter === 'All' ? '' : ' of this type'} yet</b><p>Use the buttons on Today to log a session in one tap.</p></div>`}`;
 }
 
-/* ---------- Calendar ---------- */
+/* ---------- Study ---------- */
+function study() {
+  const up = upcomingExams(), past = pastExams();
+  const t = today(), wk = state.exams.flatMap(e => e.logs.filter(l => l.date >= shift(t, -6) && l.date <= t).map(l => ({ ...l, unit: e.unit })));
+  const sums = Object.keys(UNITS).map(u => [u, wk.filter(l => l.unit === u).reduce((s, l) => s + l.amount, 0)]).filter(([, n]) => n > 0);
+  const studyDays = new Set(wk.map(l => l.date)).size;
+  return `<div class="row title"><h1>Study</h1><button class="btn primary" data-act="newexam">${I.plus}<span>Add exam</span></button></div>
+  ${up.length ? `<section class="panel stats3 slim"><div><small>Exams ahead</small><b>${up.length}</b></div><div><small>Study days · 7d</small><b>${studyDays}</b></div><div><small>Logged · 7d</small><b class="mid">${sums.length ? sums.map(([u, n]) => `${n1(n)} <em>${unitWord(u, n)}</em>`).join('<br>') : '—'}</b></div></section>` : ''}
+  ${up.length ? up.map(e => examCard(e)).join('') : `<div class="empty"><b>No exams planned</b><p>Add an exam with its date. Optionally set how many study blocks, tasks or pages you need, and track the pace to the day.</p></div>`}
+  ${past.length ? `<details class="quiet"><summary>Past exams · ${past.length}</summary><div class="list">${past.map(e => { const s = examStats(e); return `<button class="item" data-act="exam" data-id="${esc(e.id)}"><span class="item-main"><b>${esc(e.name)}</b><small>${esc(fmt(e.date))} · ${n1(s.done)}${s.total ? ' / ' + n1(s.total) : ''} ${unitWord(e.unit, s.total || s.done)}</small></span>${I.chev}</button>`; }).join('')}</div></details>` : ''}`;
+}
+
+/* ---------- History (calendar + journal) ---------- */
+function history() {
+  return `<div class="row title"><h1>History</h1>
+    <div class="seg small" role="tablist" aria-label="History view"><button role="tab" aria-selected="${historyMode === 'calendar'}" class="${historyMode === 'calendar' ? 'on' : ''}" data-act="hmode" data-m="calendar">Calendar</button><button role="tab" aria-selected="${historyMode === 'journal'}" class="${historyMode === 'journal' ? 'on' : ''}" data-act="hmode" data-m="journal">Journal</button></div></div>
+  ${historyMode === 'calendar' ? calendar() : journal()}`;
+}
+function studyOn(d) { return state.exams.flatMap(e => e.logs.filter(l => l.date === d).map(l => ({ e, l }))); }
 function monthCells(y, m, mini = false) {
   const offset = (new Date(y, m, 1).getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate(), t = today();
+  const examDays = new Set(state.exams.map(e => e.date));
   const blanks = Array.from({ length: offset }, () => mini ? '<i class="blank"></i>' : '<span></span>').join('');
   return blanks + Array.from({ length: n }, (_, i) => {
-    const d = day(new Date(y, m, i + 1)), ts = state.training.filter(x => x.date === d), s = status(d), j = state.journal[d];
+    const d = day(new Date(y, m, i + 1)), ts = state.training.filter(x => x.date === d), s = dayStatus(d), j = state.journal[d], st = studyOn(d).length;
     if (mini) return `<i class="${s} ${ts.length ? 'trained' : ''}"></i>`;
-    const label = `${fmtLong(d)}: ${s === 'sober' ? 'alcohol-free' : s === 'drink' ? 'alcohol recorded' : 'no alcohol record'}${ts.length ? ', ' + plural(ts.length, 'session') : ''}${j ? ', check-in' : ''}`;
-    return `<button class="day ${s} ${d === t ? 'today' : ''} ${d > t ? 'future' : ''}" data-act="day" data-date="${d}" aria-label="${esc(label)}">
-      <span>${i + 1}</span><span class="marks">${ts.length ? `<i class="tr${ts.length > 1 ? ' x2' : ''}"></i>` : ''}${j ? '<i class="nt"></i>' : ''}</span></button>`;
+    const label = `${fmtLong(d)}: ${s === 'sober' ? 'no slips' : s === 'drink' ? 'slip recorded' : 'no streak record'}${ts.length ? ', ' + plural(ts.length, 'session') : ''}${st ? ', study' : ''}${j ? ', check-in' : ''}${examDays.has(d) ? ', exam' : ''}`;
+    return `<button class="day ${s} ${d === t ? 'today' : ''} ${d > t ? 'future' : ''} ${examDays.has(d) ? 'exam' : ''}" data-act="day" data-date="${d}" aria-label="${esc(label)}">
+      <span>${i + 1}</span><span class="marks">${ts.length ? `<i class="tr${ts.length > 1 ? ' x2' : ''}"></i>` : ''}${st ? '<i class="st"></i>' : ''}${j ? '<i class="nt"></i>' : ''}</span></button>`;
   }).join('');
 }
 function calendar() {
-  const y = month.getFullYear(), m = month.getMonth();
-  return `<div class="row title"><h1>Calendar</h1>
-    <div class="seg small" role="radiogroup" aria-label="View"><button role="radio" aria-checked="${!yearMode}" class="${!yearMode ? 'on' : ''}" data-act="mode" data-mode="month">Month</button><button role="radio" aria-checked="${yearMode}" class="${yearMode ? 'on' : ''}" data-act="mode" data-mode="year">Year</button></div></div>
-  <section class="panel cal">
+  const y = month.getFullYear(), m = month.getMonth(), kinds = tracked();
+  return `<section class="panel cal">
     <div class="row cal-head"><button class="icon-btn" data-act="prev" aria-label="Previous">${I.left}</button>
-      <h2>${yearMode ? y : month.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</h2>
+      <button class="cal-title" data-act="mode" data-mode="${yearMode ? 'month' : 'year'}" aria-label="Switch to ${yearMode ? 'month' : 'year'} view"><h2>${yearMode ? y : month.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</h2><small>${yearMode ? 'Year' : 'Month'} ▾</small></button>
       <button class="icon-btn" data-act="next" aria-label="Next">${I.right}</button></div>
     ${yearMode
       ? `<div class="year">${Array.from({ length: 12 }, (_, i) => `<button class="mini" data-act="month" data-month="${i}" aria-label="${new Date(y, i, 1).toLocaleDateString('en-GB', { month: 'long' })}"><small>${new Date(y, i, 1).toLocaleDateString('en-GB', { month: 'short' })}</small><div class="mgrid">${monthCells(y, i, true)}</div></button>`).join('')}</div>`
       : `<div class="grid7 dow">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(d => `<small>${d}</small>`).join('')}</div><div class="grid7">${monthCells(y, m)}</div>`}
   </section>
-  <div class="legend"><span><i class="lg sober"></i>Alcohol-free</span><span><i class="lg drink"></i>Alcohol</span><span><i class="lg tr"></i>Training</span><span><i class="lg nt"></i>Check-in</span></div>`;
+  <div class="legend">${kinds.length ? `<span><i class="lg sober"></i>${kinds.length > 1 ? 'No slips' : KIND[kinds[0]].free}</span><span><i class="lg drink"></i>Slip</span>` : ''}<span><i class="lg tr"></i>Training</span><span><i class="lg st"></i>Study</span><span><i class="lg nt"></i>Check-in</span><span><i class="lg ex"></i>Exam</span></div>`;
 }
 function dayDetail(d) {
-  const ts = state.training.filter(x => x.date === d), j = state.journal[d], s = status(d), past = d <= today();
+  const ts = state.training.filter(x => x.date === d), j = state.journal[d], past = d <= today();
+  const sts = studyOn(d), exams = state.exams.filter(e => e.date === d);
   show({
     title: fmtLong(d),
-    body: `<p class="status ${s}">${s === 'sober' ? 'Alcohol-free' : s === 'drink' ? 'Alcohol recorded' : 'No alcohol record for this day'}</p>
+    body: `${tracked().map(k => { const s = statusK(k, d); return `<p class="status ${s === 'free' ? 'sober' : s === 'event' ? 'drink' : ''}">${s === 'free' ? KIND[k].free : s === 'event' ? KIND[k].event : `${KIND[k].label}: no record`}</p>`; }).join('')}
+    ${exams.map(e => `<button type="button" class="item exam-item" data-act="exam" data-id="${esc(e.id)}"><span class="item-main"><b>Exam · ${esc(e.name)}</b></span>${I.chev}</button>`).join('')}
     <h3 class="sub">Training</h3>
     ${ts.length ? `<div class="list">${ts.map(x => `<button type="button" class="item" data-act="edittrain" data-id="${esc(x.id)}"><span class="item-main"><b>${esc(TYPE_LABEL[x.type] || x.type)}</b><small>${esc(x.minutes)} min${x.notes ? ' · ' + esc(x.notes.slice(0, 60)) : ''}</small></span>${I.chev}</button>`).join('')}</div>` : '<p class="muted">No sessions.</p>'}
     ${past ? `<div class="chips">${TYPES.map(x => `<button type="button" class="chip" data-act="train" data-type="${x}" data-date="${d}">+ ${TYPE_LABEL[x]}</button>`).join('')}</div>` : ''}
+    ${sts.length ? `<h3 class="sub">Study</h3><div class="list">${sts.map(({ e, l }) => `<button type="button" class="item" data-act="exam" data-id="${esc(e.id)}"><span class="item-main"><b>${esc(e.name)}</b><small>${n1(l.amount)} ${unitWord(e.unit, l.amount)}</small></span>${I.chev}</button>`).join('')}</div>` : ''}
     <h3 class="sub">Check-in</h3>
     ${j ? `<button type="button" class="item" data-act="note" data-date="${d}"><span class="item-main"><b>${esc(ratingLine(j) || 'Note')}</b><small>${esc((j.notes || '').slice(0, 140) || 'No written note')}</small></span>${I.chev}</button>`
       : past ? `<button type="button" class="chip" data-act="note" data-date="${d}">+ Add check-in</button>` : '<p class="muted">Future day.</p>'}`
   });
 }
-
-/* ---------- Journal ---------- */
 function journalList() {
   const q = search.trim().toLowerCase();
   const entries = Object.entries(state.journal).filter(([d, j]) => j && (!q || `${d} ${fmt(d)} ${j.notes || ''} ${j.tags || ''}`.toLowerCase().includes(q))).sort((a, b) => b[0].localeCompare(a[0]));
@@ -378,8 +580,8 @@ function journalList() {
     <span class="item-main"><b>${esc(fmt(d))}</b>${ratingLine(j) ? `<small class="rl">${esc(ratingLine(j))}</small>` : ''}<span class="excerpt">${esc(j.notes || 'No written note')}</span>${j.tags ? `<small>${esc(j.tags)}</small>` : ''}</span>${I.chev}</button>`).join('')}</div>`;
 }
 function journal() {
-  return `<div class="row title"><h1>Journal</h1><button class="btn primary" data-act="note" data-date="${today()}">${I.plus}<span>Check-in</span></button></div>
-  <input id="search" class="search" type="search" placeholder="Search notes, tags or dates" value="${esc(search)}" autocomplete="off" enterkeyhint="search" aria-label="Search journal">
+  return `<div class="searchrow"><input id="search" class="search" type="search" placeholder="Search notes, tags or dates" value="${esc(search)}" autocomplete="off" enterkeyhint="search" aria-label="Search journal">
+    <button class="btn primary" data-act="note" data-date="${today()}" aria-label="New check-in">${I.plus}</button></div>
   <div id="jlist">${journalList()}</div>`;
 }
 
@@ -391,7 +593,6 @@ function insights() {
   const trainedDays = new Set(state.training.map(x => x.date));
   const avg = a => a.length ? (a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : '—';
 
-  // weekly bars
   const N = period <= 30 ? 6 : period === 90 ? 13 : 52;
   const weeks = Array.from({ length: N }, (_, i) => shift(weekStart(), (i - N + 1) * 7));
   const counts = weeks.map(w => TYPES.map(t => sessionsIn(t, w, shift(w, 6)).length));
@@ -405,19 +606,17 @@ function insights() {
     <line x1="10" x2="310" y1="${H}" y2="${H}" class="axis"/>${goalTotal ? `<line x1="10" x2="310" y1="${goalY.toFixed(1)}" y2="${goalY.toFixed(1)}" class="goal"/><text x="310" y="${(goalY - 4).toFixed(1)}" text-anchor="end" class="lbl">target ${goalTotal}</text>` : ''}
     ${bars}${labelIdx.map(i => `<text x="${(10 + i * bw + bw / 2).toFixed(1)}" y="126" text-anchor="middle" class="lbl">${esc(fmtShort(weeks[i]))}</text>`).join('')}</svg>`;
 
-  // weekly target achievement inside the period
   let evalW = 0, metW = 0;
   const first = firstTraining();
   if (goalTypes().length && first) {
     for (let w = weekStartOf(start); w <= weekStart(); w = shift(w, 7)) {
       if (w < weekStartOf(first)) continue;
       const met = weekMet(w);
-      if (w === weekStart() && !met) continue;  // current week still open
+      if (w === weekStart() && !met) continue;
       evalW++; if (met) metW++;
     }
   }
 
-  // check-in metrics
   const withData = METRICS.filter(m => js.some(([, j]) => j[m]));
   const noData = METRICS.filter(m => !withData.includes(m));
   const spark = m => {
@@ -428,19 +627,27 @@ function insights() {
     return `<svg class="spark" viewBox="0 0 320 60" aria-hidden="true">${[1, 3, 5].map(v => `<line x1="8" x2="312" y1="${Y(v)}" y2="${Y(v)}" class="grid"/>`).join('')}<path d="${path}" class="ln"/>${a.map(p => `<circle cx="${X(p.d).toFixed(1)}" cy="${Y(p.v)}" r="2.4" class="pt"/>`).join('')}</svg>`;
   };
   const metricsHtml = withData.map(m => { const v = js.filter(([, j]) => j[m]).map(([, j]) => j[m]); return `<div class="metric"><div class="row"><b>${m}</b><span><b class="big">${avg(v)}</b><small> / 5 · ${plural(v.length, 'day')}</small></span></div><small class="hint">${HIGH_IS_BAD.includes(m) ? '1 low · 5 high' : '1 poor · 5 great'}</small>${spark(m)}</div>`; }).join('');
-
-  // training vs rest days
   const cmp = withData.map(m => {
     const tr = js.filter(([d, j]) => j[m] && trainedDays.has(d)).map(([, j]) => j[m]);
     const rs = js.filter(([d, j]) => j[m] && !trainedDays.has(d)).map(([, j]) => j[m]);
     return tr.length && rs.length ? `<tr><th>${m}</th><td>${avg(tr)}<small> n=${tr.length}</small></td><td>${avg(rs)}<small> n=${rs.length}</small></td></tr>` : '';
   }).join('');
 
-  // alcohol-free history
-  const cur = soberDays(), longest = Math.max(cur, ...state.previous.map(periodDays));
-  const total = cur + state.previous.reduce((s, p) => s + Math.max(0, periodDays(p)), 0);
-  const prev = state.previous.map((p, i) => ({ p, i })).sort((a, b) => String(b.p.end).localeCompare(String(a.p.end)));
-  const reached = milestones(cur).reached;
+  const sLogs = state.exams.flatMap(e => e.logs.filter(l => l.date >= start && l.date <= end).map(l => ({ ...l, unit: e.unit })));
+  const sSums = Object.keys(UNITS).map(u => [u, sLogs.filter(l => l.unit === u).reduce((s, l) => s + l.amount, 0)]).filter(([, n]) => n > 0);
+
+  const streakPanels = tracked().map(k => {
+    const r = K(k), cur = daysK(k), longest = Math.max(cur, ...r.previous.map(periodDays));
+    const total = cur + r.previous.reduce((s, p) => s + Math.max(0, periodDays(p)), 0);
+    const prev = r.previous.map((p, i) => ({ p, i })).sort((a, b) => String(b.p.end).localeCompare(String(a.p.end)));
+    const reached = milestones(cur, r.target).reached;
+    return `<section class="panel"><div class="row"><p class="eyebrow">${KIND[k].free} history</p><button class="textbtn" data-act="timeline" data-k="${k}">Body timeline ›</button></div>
+      <div class="stats3"><div><small>Current</small><b>${cur}</b><small>days</small></div><div><small>Longest</small><b>${longest}</b><small>days</small></div><div><small>Total</small><b>${total}</b><small>days</small></div></div>
+      ${reached.length ? `<p class="muted small ms">Milestones in this streak: ${reached.join(' · ')}</p>` : ''}
+      ${prev.length ? `<div class="list">${prev.map(({ p, i }) => `<button class="item" data-act="editperiod" data-k="${k}" data-i="${i}"><span class="item-main"><b>${plural(periodDays(p), 'day')}</b><small>${esc(fmt(day(p.start)))} – ${esc(fmt(day(p.end)))}</small></span>${I.chev}</button>`).join('')}</div>
+        <button class="btn ghost block" data-act="undoslip" data-k="${k}">Remove last ${KIND[k].label.toLowerCase()} record</button>` : '<p class="muted small">No earlier periods recorded.</p>'}
+    </section>`;
+  }).join('');
 
   return `<div class="row title"><h1>Insights</h1></div>
   <div class="seg" role="radiogroup" aria-label="Period">${[7, 30, 90, 365].map(p => `<button role="radio" aria-checked="${period === p}" class="${period === p ? 'on' : ''}" data-act="period" data-period="${p}">${p === 365 ? '1 year' : p + ' days'}</button>`).join('')}</div>
@@ -453,6 +660,9 @@ function insights() {
 
   <section class="panel"><div class="row"><p class="eyebrow">Sessions per week</p><span class="keys"><i class="k-gym"></i>Str <i class="k-bjj"></i>BJJ <i class="k-run"></i>Run</span></div>${chart}</section>
 
+  ${state.exams.length ? `<section class="panel"><p class="eyebrow">Study · last ${period} days</p>
+    <div class="stats3"><div><small>Study days</small><b>${new Set(sLogs.map(l => l.date)).size}</b></div>${sSums.map(([u, n]) => `<div><small>${UNITS[u].label}</small><b>${n1(n)}</b></div>`).join('') || '<div><small>Logged</small><b>—</b></div>'}</div></section>` : ''}
+
   <section class="panel"><p class="eyebrow">Check-ins · last ${period} days</p>
     ${withData.length ? metricsHtml : `<div class="empty inline"><b>No ratings in this period</b><p>Ratings from daily check-ins appear here.</p></div>`}
     ${withData.length && noData.length ? `<p class="muted small">No ratings yet: ${noData.join(', ')}</p>` : ''}
@@ -462,12 +672,7 @@ function insights() {
     <table class="cmp"><thead><tr><th></th><th>Training</th><th>Rest</th></tr></thead><tbody>${cmp}</tbody></table>
     <p class="muted small">Averages of your own check-ins. A difference here describes your log; it does not show that training causes it.</p></section>` : ''}
 
-  <section class="panel"><p class="eyebrow">Alcohol-free history</p>
-    <div class="stats3"><div><small>Current</small><b>${cur}</b><small>days</small></div><div><small>Longest</small><b>${longest}</b><small>days</small></div><div><small>Total</small><b>${total}</b><small>days</small></div></div>
-    ${reached.length ? `<p class="muted small ms">Milestones in this streak: ${reached.join(' · ')}</p>` : ''}
-    ${prev.length ? `<div class="list">${prev.map(({ p, i }) => `<button class="item" data-act="editperiod" data-i="${i}"><span class="item-main"><b>${plural(periodDays(p), 'day')}</b><small>${esc(fmt(day(p.start)))} – ${esc(fmt(day(p.end)))}</small></span>${I.chev}</button>`).join('')}</div>
-      <button class="btn ghost block" data-act="undodrink">Remove last alcohol record</button>` : '<p class="muted small">No earlier periods recorded.</p>'}
-  </section>`;
+  ${streakPanels}`;
 }
 
 /* ---------- sheets (bottom modal) ---------- */
@@ -497,6 +702,8 @@ const field = (label, name, value = '', type = 'text', extra = '') =>
   `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
 const seg = (name, options, value, label) =>
   `<div class="seg" role="radiogroup" aria-label="${esc(label)}">${options.map(([v, l]) => `<label class="${String(value ?? '') === String(v) ? 'on' : ''}"><input type="radio" name="${name}" value="${esc(v)}" ${String(value ?? '') === String(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
+const sw = (label, name, on, hint = '') =>
+  `<label class="switch"><span><b>${label}</b>${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" role="switch" name="${name}" ${on ? 'checked' : ''}><i aria-hidden="true"></i></label>`;
 
 function trainForm(type, t = {}, date = today()) {
   type = t.type || type || 'Gym';
@@ -507,7 +714,7 @@ function trainForm(type, t = {}, date = today()) {
     submit: editing ? 'Save changes' : 'Save session',
     body: seg('type', TYPES.map(x => [x, TYPE_LABEL[x]]), type, 'Type')
       + `<div class="two">${field('Date', 'date', t.date || date, 'date', `required max="${today()}"`)}${field('Minutes', 'minutes', t.minutes || lastMinutes(type), 'number', 'required min="1" max="1440" inputmode="numeric"')}</div>`
-      + `<div class="chips">${[30, 45, 60, 75, 90, 120].map(m => `<button type="button" class="chip" data-act="mins" data-m="${m}">${m}</button>`).join('')}</div>`
+      + `<div class="chips">${[30, 45, 60, 75, 90, 120].map(m => `<button type="button" class="chip" data-act="setnum" data-f="minutes" data-v="${m}">${m}</button>`).join('')}</div>`
       + `<details class="optional" ${hasDetails ? 'open' : ''}><summary>Details · optional</summary>
         <label class="field"><span>Intensity (RPE 1–10)</span><select name="intensity"><option value="">Not set</option>${Array.from({ length: 10 }, (_, i) => `<option ${t.intensity === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></label>
         <div class="bjj" ${type === 'BJJ' ? '' : 'hidden'}><div class="two">
@@ -568,18 +775,90 @@ function noteForm(d) {
   });
 }
 
+function examForm(e = null) {
+  const editing = !!e, x = e || { name: '', date: shift(today(), 21), unit: 'blocks', total: null, baseline: 0, logs: [] };
+  const logs = editing ? [...x.logs].sort((a, b) => b.date.localeCompare(a.date)) : [];
+  const s = editing ? examStats(x) : null;
+  show({
+    title: editing ? x.name : 'New exam', submit: editing ? 'Save exam' : 'Add exam',
+    body: `${editing ? `<div class="exam-summary"><div><small>${s.daysLeft >= 0 ? 'Days left' : 'Exam was'}</small><b>${s.daysLeft >= 0 ? s.daysLeft : fmtShort(x.date)}</b></div><div><small>Done</small><b>${n1(s.done)}${s.total ? `<em> / ${n1(s.total)}</em>` : ''}</b></div><div><small>${UNITS[x.unit].label}</small><b>${s.pct != null ? Math.round(s.pct) + '%' : '—'}</b></div></div>
+        <p class="muted small">${esc(paceText(x, s))}</p>` : ''}
+      ${field('Exam', 'name', x.name, 'text', 'required maxlength="80" autocomplete="off" placeholder="e.g. Linear algebra"')}
+      ${field('Date', 'date', x.date, 'date', 'required')}
+      <div class="fieldlabel">Measure progress in</div>
+      ${seg('unit', Object.entries(UNITS).map(([k, u]) => [k, u.label]), x.unit, 'Unit')}
+      <p class="muted small unit-hint">${esc(UNITS[x.unit].hint)}</p>
+      <div class="two">${field('Target · optional', 'total', x.total ?? '', 'number', 'min="1" max="100000" step="any" inputmode="decimal" placeholder="e.g. 20"')}${field('Done before', 'baseline', x.baseline || '', 'number', 'min="0" max="100000" step="any" inputmode="decimal" placeholder="0"')}</div>
+      ${editing ? `<h3 class="sub">Logged</h3>${logs.length ? `<div class="list">${logs.map(l => `<div class="item"><span class="item-main"><b>${n1(l.amount)} ${unitWord(x.unit, l.amount)}</b><small>${esc(fmtDay(l.date))}</small></span><button type="button" class="icon-btn" data-act="dellog" data-id="${esc(x.id)}" data-l="${esc(l.id)}" aria-label="Delete this entry">${I.close}</button></div>`).join('')}</div>` : '<p class="muted small">Nothing logged yet.</p>'}
+        <div class="two"><button type="button" class="btn" data-act="studylog" data-id="${esc(x.id)}">${I.plusS}<span>Log progress</span></button><button type="button" class="btn" data-act="archive" data-id="${esc(x.id)}">${x.archived ? 'Restore to upcoming' : 'Move to past'}</button></div>
+        <button type="button" class="btn danger-outline block" data-act="delexam" data-id="${esc(x.id)}">Delete exam</button>` : ''}`,
+    onSubmit: f => {
+      const name = String(f.get('name') || '').trim(), date = f.get('date'), unit = f.get('unit');
+      if (!name) throw Error('Name the exam.');
+      if (!validDate(date)) throw Error('Choose the exam date.');
+      if (!editing && date < today()) throw Error('The exam date is in the past.');
+      if (!UNITS[unit]) throw Error('Choose how to measure progress.');
+      const total = f.get('total') === '' ? null : num(f.get('total'));
+      if (total !== null && !(total > 0)) throw Error('Target must be more than 0, or empty.');
+      const baseline = Math.max(0, num(f.get('baseline')));
+      if (editing) Object.assign(e, { name, date, unit, total, baseline });
+      else state.exams.push({ id: crypto.randomUUID(), name, date, unit, total, baseline, created: today(), archived: false, logs: [] });
+      return { msg: editing ? 'Exam saved' : `${name} added · ${plural(daysBetween(date, today()), 'day')} to go` };
+    }
+  });
+}
+function studyLogForm(e) {
+  const u = UNITS[e.unit], last = [...e.logs].sort((a, b) => b.date.localeCompare(a.date))[0];
+  show({
+    title: `Log · ${e.name}`, submit: 'Save',
+    body: `<div class="two">${field(u.label, 'amount', last ? last.amount : u.chips[0], 'number', 'required min="0.5" max="10000" step="any" inputmode="decimal"')}${field('Date', 'date', today(), 'date', `required max="${today()}"`)}</div>
+      <div class="chips">${u.chips.map(c => `<button type="button" class="chip" data-act="setnum" data-f="amount" data-v="${c}">${c}</button>`).join('')}</div>
+      <p class="muted small">${esc(u.hint)}</p>`,
+    onSubmit: f => {
+      const amount = num(f.get('amount')), d = f.get('date');
+      if (!(amount > 0)) throw Error('Enter an amount.');
+      if (!validDate(d) || d > today()) throw Error('Choose a date up to today.');
+      const l = { id: crypto.randomUUID(), date: d, amount };
+      e.logs.push(l);
+      return { msg: `${e.name} · +${n1(amount)} ${unitWord(e.unit, amount)}`, actions: [{ label: 'Undo', fn: async () => { e.logs = e.logs.filter(x => x.id !== l.id); await save(); render(); toast('Entry removed'); } }] };
+    }
+  });
+}
+async function studyOne(e) {
+  const l = { id: crypto.randomUUID(), date: today(), amount: 1 };
+  e.logs.push(l); await save(); render();
+  const s = examStats(e);
+  toast(`${e.name} · ${n1(s.done)}${s.total ? ' / ' + n1(s.total) : ''} blocks`, [{ label: 'Undo', fn: async () => { e.logs = e.logs.filter(x => x.id !== l.id); await save(); render(); toast('Block removed'); } }]);
+}
+function timelineSheet(k) {
+  const h = health(k);
+  show({
+    title: `${KIND[k].free} · body timeline`,
+    body: `<p class="muted small">Typical changes reported by public-health sources. Timing differs between people; this is not medical advice.</p>
+      <ol class="timeline">${HEALTH[k].map(i => { const done = i.at <= h.el; return `<li class="${done ? 'done' : ''}"><span class="tl-dot" aria-hidden="true">${done ? I.check : ''}</span><div><b>${esc(i.when)}</b>${done ? '' : `<small> · in ${esc(fmtIn(i.at - h.el))}</small>`}<p>${esc(i.text)}</p><small class="src">${esc(i.src)}</small></div></li>`; }).join('')}</ol>`
+  });
+}
+
 function settingsForm() {
-  const lb = state.lastBackup ? daysBetween(today(), day(state.lastBackup)) : null;
+  const lb = state.lastBackup ? daysBetween(today(), day(state.lastBackup)) : null, s = state.smoking;
   show({
     title: 'Settings', submit: 'Save settings',
-    body: `<h3 class="sub">Alcohol-free</h3>
-      ${field('Alcohol-free since', 'start', toLocalInput(state.start), 'datetime-local', 'required')}
-      ${field('Goal (days)', 'target', state.target, 'number', 'min="1" max="10000" required inputmode="numeric"')}
-      <h3 class="sub">Old weekly habit</h3>
-      <div class="two">${field('Beers per week', 'drinks', state.drinks, 'number', 'min="0" step="0.5" required inputmode="decimal"')}${field('Spent per week (RSD)', 'spend', state.spend, 'number', 'min="0" required inputmode="numeric"')}</div>
-      ${field('Calories per beer (500 ml ≈ 215)', 'beerCalories', beerCalories(), 'number', 'min="0" max="2000" step="1" required inputmode="numeric"')}
+    body: `<h3 class="sub">Timers</h3>
+      ${sw('Alcohol-free timer', 'trackAlcohol', state.tracks.alcohol)}
+      ${sw('Smoke-free timer', 'trackSmoking', state.tracks.smoking && !!s.start)}
+      <div class="grp grp-alcohol" ${state.tracks.alcohol ? '' : 'hidden'}>
+        <h3 class="sub">Alcohol</h3>
+        <div class="two">${field('Alcohol-free since', 'start', toLocalInput(state.start), 'datetime-local')}${field('Goal (days)', 'target', state.target, 'number', 'min="1" max="10000" inputmode="numeric"')}</div>
+        <div class="two">${field('Beers per week before', 'drinks', state.drinks, 'number', 'min="0" step="0.5" inputmode="decimal"')}${field('Spent per week (RSD)', 'spend', state.spend, 'number', 'min="0" inputmode="numeric"')}</div>
+        ${field('Calories per beer (500 ml ≈ 215)', 'beerCalories', beerCalories(), 'number', 'min="0" max="2000" step="1" inputmode="numeric"')}
+      </div>
+      <div class="grp grp-smoking" ${state.tracks.smoking && s.start ? '' : 'hidden'}>
+        <h3 class="sub">Smoking</h3>
+        <div class="two">${field('Smoke-free since', 'sStart', s.start ? toLocalInput(s.start) : '', 'datetime-local')}${field('Goal (days)', 'sTarget', s.target, 'number', 'min="1" max="10000" inputmode="numeric"')}</div>
+        <div class="three">${field('Cigarettes / day before', 'sPerDay', s.perDay, 'number', 'min="0" max="200" inputmode="numeric"')}${field('Pack price (RSD)', 'sPackPrice', s.packPrice, 'number', 'min="0" inputmode="numeric"')}${field('Per pack', 'sPerPack', s.perPack, 'number', 'min="1" max="100" inputmode="numeric"')}</div>
+      </div>
       <h3 class="sub">Weekly training targets</h3>
-      <div class="three">${TYPES.map(t => field(TYPE_LABEL[t], t, state.goals[t], 'number', 'min="0" max="21" required inputmode="numeric"')).join('')}</div>
+      <div class="three">${TYPES.map(t => field(TYPE_LABEL[t], t, state.goals[t], 'number', 'min="0" max="21" inputmode="numeric"')).join('')}</div>
       <h3 class="sub">Data</h3>
       <p class="muted small">Encrypted backup file. Keep it in Files or iCloud Drive. It opens only with the passphrase used when it was made.</p>
       <div class="two"><button type="button" class="btn" data-act="backup">Create backup</button><button type="button" class="btn" data-act="restore">Restore…</button></div>
@@ -588,15 +867,30 @@ function settingsForm() {
       <p class="muted small">Records are encrypted on this device (AES-GCM, key from your passphrase via PBKDF2, 600,000 rounds). Lock removes the key from memory; the app also locks after 5 minutes in the background. While unlocked, anyone holding your phone can read the app.</p>
       <p class="version">Disciplina v${APP_VERSION}</p>`,
     onSubmit: f => {
+      const ta = f.get('trackAlcohol') === 'on', ts = f.get('trackSmoking') === 'on';
+      const lastEnd = arr => arr.reduce((m, p) => !m || p.end > m ? p.end : m, null);
+      // alcohol (fields always kept, even when the timer is hidden)
       const d = new Date(f.get('start'));
-      if (isNaN(d) || d > new Date()) throw Error('Start cannot be in the future.');
-      const lastEnd = state.previous.reduce((m, p) => !m || p.end > m ? p.end : m, null);
-      if (lastEnd && d < new Date(lastEnd)) throw Error(`Start overlaps an earlier period that ended ${fmt(day(lastEnd))}.`);
+      if (isNaN(d) || d > new Date()) throw Error('Alcohol-free start must be a past date.');
+      const le = lastEnd(state.previous);
+      if (le && d < new Date(le)) throw Error(`Alcohol-free start overlaps an earlier period that ended ${fmt(day(le))}.`);
+      // smoking
+      let sStart = s.start;
+      if (ts) {
+        const sd = new Date(f.get('sStart'));
+        if (!f.get('sStart') || isNaN(sd)) throw Error('Set when you became smoke-free.');
+        if (sd > new Date()) throw Error('Smoke-free start cannot be in the future.');
+        const sle = lastEnd(s.previous);
+        if (sle && sd < new Date(sle)) throw Error(`Smoke-free start overlaps an earlier period that ended ${fmt(day(sle))}.`);
+        sStart = sd.toISOString();
+      }
       state.start = d.toISOString();
-      state.target = Math.max(1, num(f.get('target'), 90));
+      state.target = Math.max(1, num(f.get('target'), state.target));
       state.drinks = Math.max(0, num(f.get('drinks')));
       state.spend = Math.max(0, num(f.get('spend')));
       state.beerCalories = Math.max(0, num(f.get('beerCalories'), 215));
+      state.tracks.alcohol = ta; state.tracks.smoking = ts && !!sStart;
+      Object.assign(s, { start: sStart, target: Math.max(1, num(f.get('sTarget'), s.target)), perDay: Math.max(0, num(f.get('sPerDay'))), packPrice: Math.max(0, num(f.get('sPackPrice'))), perPack: Math.max(1, num(f.get('sPerPack'), 20)) });
       TYPES.forEach(t => state.goals[t] = Math.max(0, num(f.get(t))));
       return { msg: 'Settings saved' };
     }
@@ -620,44 +914,44 @@ function restoreForm() {
       await queue.catch(() => {});
       safetyCopy('before-restore', true);
       localStorage.setItem(KEY, raw);
-      state = r.state; key = r.key; salt = r.salt;
+      state = r.state; key = r.key; salt = r.salt; heroKind = null;
       return { msg: 'Backup restored' };
     }
   });
 }
 
-function drinkForm() {
+function slipForm(k) {
+  const r = K(k);
   show({
-    title: 'Record alcohol use', submit: 'Record and end streak',
-    body: `<p class="muted">This ends the current streak at the time below and starts a new one. You can undo it right after saving, or correct it later in Insights.</p>
-      ${field('Time of last drink', 'time', toLocalInput(new Date()), 'datetime-local', 'required')}`,
+    title: KIND[k].slip, submit: 'Record and end streak',
+    body: `<p class="muted">This ends the current ${KIND[k].free.toLowerCase()} streak at the time below and starts a new one. You can undo it right after saving, or correct it later in Insights.</p>
+      ${field('Time', 'time', toLocalInput(new Date()), 'datetime-local', 'required')}`,
     onSubmit: f => {
       const t = new Date(f.get('time'));
-      if (isNaN(t) || t > new Date() || t < new Date(state.start)) throw Error('Choose a time within the current streak.');
-      const snap = JSON.stringify({ start: state.start, previous: state.previous, drinking: state.drinking });
-      state.previous.push({ start: state.start, end: t.toISOString() });
-      state.drinking.push(day(t));
-      state.start = t.toISOString();
-      return { msg: 'Alcohol use recorded', actions: [{ label: 'Undo', fn: async () => { Object.assign(state, JSON.parse(snap)); await save(); render(); toast('Record removed'); } }] };
+      if (isNaN(t) || t > new Date() || t < new Date(r.start)) throw Error('Choose a time within the current streak.');
+      const snap = JSON.stringify({ start: r.start, previous: r.previous, events: r.events });
+      r.previous.push({ start: r.start, end: t.toISOString() });
+      r.events.push(day(t));
+      r.start = t.toISOString();
+      return { msg: KIND[k].event, actions: [{ label: 'Undo', fn: async () => { const o = JSON.parse(snap), rr = K(k); rr.start = o.start; rr.previous = o.previous; rr.events = o.events; await save(); render(); toast('Record removed'); } }] };
     }
   });
 }
-
-function periodForm(i) {
-  const p = state.previous[i];
+function periodForm(k, i) {
+  const r = K(k), p = r.previous[i];
   if (!p) return;
   show({
-    title: 'Alcohol-free period', submit: 'Save period',
+    title: `${KIND[k].free} period`, submit: 'Save period',
     body: `${field('Started', 'start', toLocalInput(p.start), 'datetime-local', 'required')}
-      ${field('Ended (alcohol recorded)', 'end', toLocalInput(p.end), 'datetime-local', 'required')}
-      <button type="button" class="btn danger-outline block" data-act="delperiod" data-i="${i}">Delete this period</button>`,
+      ${field('Ended (slip recorded)', 'end', toLocalInput(p.end), 'datetime-local', 'required')}
+      <button type="button" class="btn danger-outline block" data-act="delperiod" data-k="${k}" data-i="${i}">Delete this period</button>`,
     onSubmit: f => {
       const s = new Date(f.get('start')), e = new Date(f.get('end'));
       if (isNaN(s) || isNaN(e) || s >= e) throw Error('The end must be after the start.');
-      if (e > new Date(state.start)) throw Error('The end cannot be after your current streak started.');
-      const k = state.drinking.indexOf(day(p.end));
-      if (k >= 0) state.drinking[k] = day(e);
-      state.previous[i] = { ...p, start: s.toISOString(), end: e.toISOString() };
+      if (e > new Date(r.start)) throw Error('The end cannot be after your current streak started.');
+      const j = r.events.indexOf(day(p.end));
+      if (j >= 0) r.events[j] = day(e);
+      r.previous[i] = { ...p, start: s.toISOString(), end: e.toISOString() };
       return { msg: 'Period updated' };
     }
   });
@@ -691,51 +985,63 @@ async function confirmDelete(msg, fn) {
   if (!confirm(msg)) return;
   fn(); await save(); if (modal.open) modal.close(); render();
 }
+const examById = id => state.exams.find(e => e.id === id);
 document.addEventListener('click', async e => {
-  if (e.target === modal) { modal.close(); return; }        // tap on backdrop
+  if (e.target === modal) { modal.close(); return; }
   const b = e.target.closest('button');
   if (!b || !state) return;
-  if (b.dataset.view) { view = b.dataset.view; search = ''; hideToast(); render(); window.scrollTo(0, 0); return; }
-  const a = b.dataset.act, d = b.dataset.date;
+  if (b.dataset.view) { view = b.dataset.view; search = ''; hideToast(); if (modal.open) modal.close(); render(); window.scrollTo(0, 0); return; }
+  const a = b.dataset.act, d = b.dataset.date, k = b.dataset.k;
   switch (a) {
     case 'toast': { const act = toastActions[+b.dataset.i]; hideToast(); if (act) await act.fn(); break; }
     case 'close': modal.close(); break;
     case 'lock': await lock(); break;
     case 'settings': settingsForm(); break;
+    case 'hero': heroKind = k; render(); break;
+    case 'timeline': if (KINDS.includes(k)) timelineSheet(k); break;
     case 'quick': await quickLog(b.dataset.type); break;
     case 'train': trainForm(b.dataset.type, {}, d || today()); break;
     case 'edittrain': { const t = state.training.find(x => x.id === b.dataset.id); if (t) trainForm(t.type, t); break; }
     case 'deltrain': await confirmDelete('Delete this session? This cannot be undone.', () => { state.training = state.training.filter(t => t.id !== b.dataset.id); }); break;
-    case 'mins': { const inp = modal.querySelector('input[name=minutes]'); if (inp) inp.value = b.dataset.m; break; }
+    case 'setnum': { const inp = modal.querySelector(`input[name="${b.dataset.f}"]`); if (inp) inp.value = b.dataset.v; break; }
     case 'note': noteForm(d); break;
     case 'delnote': await confirmDelete('Delete this check-in? This cannot be undone.', () => { delete state.journal[d]; }); break;
+    case 'hmode': historyMode = b.dataset.m; render(); break;
     case 'mode': yearMode = b.dataset.mode === 'year'; render(); break;
     case 'prev': case 'next': { const s = a === 'prev' ? -1 : 1; month = new Date(month.getFullYear() + (yearMode ? s : 0), month.getMonth() + (yearMode ? 0 : s), 1); render(); break; }
     case 'month': month = new Date(month.getFullYear(), +b.dataset.month, 1); yearMode = false; render(); break;
     case 'day': dayDetail(d); break;
     case 'period': period = +b.dataset.period; render(); break;
     case 'tfilter': trainFilter = b.dataset.t; render(); break;
-    case 'drink': drinkForm(); break;
-    case 'editperiod': periodForm(+b.dataset.i); break;
+    case 'slip': if (tracked().includes(k)) slipForm(k); break;
+    case 'editperiod': periodForm(k, +b.dataset.i); break;
     case 'delperiod': {
-      const i = +b.dataset.i, p = state.previous[i];
+      const r = K(k), i = +b.dataset.i, p = r.previous[i];
       if (!p) break;
       await confirmDelete('Delete this period? Its days will show as "no record" in the calendar.', () => {
-        const k = state.drinking.indexOf(day(p.end)); if (k >= 0) state.drinking.splice(k, 1);
-        state.previous.splice(i, 1);
+        const j = r.events.indexOf(day(p.end)); if (j >= 0) r.events.splice(j, 1);
+        r.previous.splice(i, 1);
       });
       break;
     }
-    case 'undodrink': {
-      if (!state.previous.length) break;
-      const i = state.previous.reduce((m, p, k, arr) => p.end > arr[m].end ? k : m, 0), p = state.previous[i];
-      await confirmDelete(`Remove the alcohol record of ${fmt(day(p.end))}? That period joins your current streak, which then starts ${fmt(day(p.start))}.`, () => {
-        const k = state.drinking.lastIndexOf(day(p.end)); if (k >= 0) state.drinking.splice(k, 1);
-        state.previous.splice(i, 1);
-        state.start = p.start;
+    case 'undoslip': {
+      const r = K(k);
+      if (!r.previous.length) break;
+      const i = r.previous.reduce((m, p, j, arr) => p.end > arr[m].end ? j : m, 0), p = r.previous[i];
+      await confirmDelete(`Remove the ${KIND[k].label.toLowerCase()} record of ${fmt(day(p.end))}? That period joins your current streak, which then starts ${fmt(day(p.start))}.`, () => {
+        const j = r.events.lastIndexOf(day(p.end)); if (j >= 0) r.events.splice(j, 1);
+        r.previous.splice(i, 1);
+        r.start = p.start;
       });
       break;
     }
+    case 'newexam': examForm(); break;
+    case 'exam': { const x = examById(b.dataset.id); if (x) examForm(x); break; }
+    case 'study1': { const x = examById(b.dataset.id); if (x) await studyOne(x); break; }
+    case 'studylog': { const x = examById(b.dataset.id); if (x) studyLogForm(x); break; }
+    case 'dellog': { const x = examById(b.dataset.id); if (x) await confirmDelete('Delete this entry?', () => { x.logs = x.logs.filter(l => l.id !== b.dataset.l); }); break; }
+    case 'archive': { const x = examById(b.dataset.id); if (x) { x.archived = !x.archived; await save(); modal.close(); render(); toast(x.archived ? 'Moved to past exams' : 'Back in upcoming'); } break; }
+    case 'delexam': { const x = examById(b.dataset.id); if (x) await confirmDelete(`Delete "${x.name}" and all its logged progress? This cannot be undone.`, () => { state.exams = state.exams.filter(y => y.id !== x.id); }); break; }
     case 'backup': await backup(); break;
     case 'restore': restoreForm(); break;
   }
@@ -748,6 +1054,13 @@ document.addEventListener('change', e => {
       const bj = modal.querySelector('.bjj'); if (bj) bj.hidden = r.value !== 'BJJ';
       const nl = modal.querySelector('.notes-label'); if (nl) nl.textContent = notesLabel(r.value);
     }
+    if (r.name === 'unit') { const h = modal.querySelector('.unit-hint'); if (h && UNITS[r.value]) h.textContent = UNITS[r.value].hint; }
+  }
+  if (r.name === 'trackAlcohol') modal.querySelector('.grp-alcohol').hidden = !r.checked;
+  if (r.name === 'trackSmoking') {
+    modal.querySelector('.grp-smoking').hidden = !r.checked;
+    const inp = modal.querySelector('input[name=sStart]');
+    if (r.checked && inp && !inp.value) inp.value = toLocalInput(new Date());
   }
 });
 document.addEventListener('input', e => { if (e.target.id === 'search') { search = e.target.value; $('#jlist').innerHTML = journalList(); } });
