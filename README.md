@@ -28,4 +28,4 @@ The service worker is network-first, keeps an offline copy and only deletes `for
 No independent security audit. Tested in desktop Chrome with an iPhone-sized viewport, not on a physical iPhone with Safari.
 
 ## Health timeline sources
-WHO (smoking cessation Q&A), American Cancer Society, US National Cancer Institute, NHS inform, British Liver Trust, Mehta et al. BMJ Open 2018, IARC Handbooks Vol. 20A, Harvard Health, Carlat Report. Population-level findings; not medical advice.
+WHO (smoking cessation Q&A), NHS, NHS inform, US National Cancer Institute, Cleveland Clinic, British Liver Trust, Mehta et al. BMJ Open 2018, Roerecke et al. Lancet Public Health 2017, van Eijk et al. Alcohol Clin Exp Res 2013, Forey et al. Biomarker Research 2013, Gepner et al. American Heart Journal 2011, IARC Handbooks Vol. 20A, Harvard Health, Carlat Report. Population-level findings; not medical advice.

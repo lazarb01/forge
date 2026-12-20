@@ -348,8 +348,16 @@ details.optional[open] summary{margin-bottom:8px}
 .lg.ex{border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--accent)}
 .hero-seg>button{display:flex;align-items:center;justify-content:center;gap:6px}
 .body-note{margin-top:14px;padding:11px 12px 10px}
-.body-note p{font-size:14px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.body-note p{font-size:14px;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
 .body-note .src{margin-top:5px}
 .hero .facts{margin-top:14px;padding-top:12px}
 .number{font-size:76px}
 .marks .st{width:5px;height:5px}
+.win{display:flex;align-items:flex-start;gap:8px;margin:4px 0 14px;font-size:16px;font-weight:650;line-height:1.35;color:var(--ink)}
+.win svg{flex:none;margin-top:2px;color:var(--accent)}
+.goalline{margin:8px 0 0;font-size:14px;color:var(--muted)}
+.goalline b{color:var(--ink);font-weight:650}
+.clock{margin-bottom:10px}
+.todayline{color:var(--ink);font-weight:600}
+.block+.body-note{margin:-6px 0 22px}
+.body-note p{-webkit-line-clamp:6}

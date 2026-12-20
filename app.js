@@ -3,7 +3,7 @@
    DATA COMPATIBILITY: the storage key, the {salt,iv,data} envelope, PBKDF2-SHA256 600k -> AES-GCM-256
    and all existing fields are unchanged since v1. New fields are added only through migrate(). */
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.4.1';
 const KEY = 'forge-v1';                   // never rename: existing encrypted records live here
 const SAFETY_PREFIX = 'forge-v1-safety-'; // encrypted copies kept before a migration or a restore
 const SCHEMA = 3;
@@ -27,28 +27,34 @@ const UNITS = {
 /* Health timeline. Population-level findings from public-health sources; wording keeps their limits. */
 const HEALTH = {
   smoking: [
-    { at: 20 * MIN, when: '20 minutes', text: 'Heart rate and blood pressure drop.', src: 'WHO' },
-    { at: 12 * HOUR, when: '12 hours', text: 'Carbon monoxide in the blood falls to a normal level.', src: 'WHO' },
-    { at: 1 * DAY_MS, when: '1 day', text: 'Nicotine in the blood falls toward zero within a day to a few days.', src: 'American Cancer Society' },
-    { at: 3 * DAY_MS, when: '3 days', text: 'Withdrawal usually peaks in the first 3 days, then eases over the first month.', src: 'US National Cancer Institute' },
-    { at: 14 * DAY_MS, when: '2 weeks', text: 'Between 2 and 12 weeks, circulation improves and lung function increases.', src: 'WHO' },
-    { at: 30 * DAY_MS, when: '1 month', text: 'For most people, withdrawal symptoms have faded by the end of the first month.', src: 'US National Cancer Institute' },
-    { at: 60 * DAY_MS, when: '2 months', text: 'Between 1 and 9 months, coughing and shortness of breath decrease.', src: 'WHO' },
-    { at: 365 * DAY_MS, when: '1 year', text: 'Risk of coronary heart disease is about half that of a smoker.', src: 'WHO' },
-    { at: 5 * 365 * DAY_MS, when: '5 years', text: 'Stroke risk falls to that of a non-smoker 5 to 15 years after quitting.', src: 'WHO' },
-    { at: 10 * 365 * DAY_MS, when: '10 years', text: 'Lung cancer risk is about half that of a smoker.', src: 'WHO' },
-    { at: 15 * 365 * DAY_MS, when: '15 years', text: 'Risk of coronary heart disease is that of a non-smoker.', src: 'WHO' },
+    { at: 20 * MIN, when: '20 minutes', you: 'Your heart rate and blood pressure have already dropped.', text: 'Heart rate and blood pressure drop.', src: 'WHO' },
+    { at: 12 * HOUR, when: '12 hours', you: 'The carbon monoxide in your blood is back to normal. Smokers carry 4 to 15 times more of it, so your muscles and brain now get that oxygen back.', text: 'Carbon monoxide in the blood falls to a normal level; oxygen rises.', src: 'WHO · Cleveland Clinic' },
+    { at: 2 * DAY_MS, when: '2 days', you: 'Your taste and smell are getting sharper. Food can taste better again.', text: 'Taste and smell improve.', src: 'NHS' },
+    { at: 3 * DAY_MS, when: '3 days', you: 'Breathing is easier: the airways in your lungs have started to relax and your energy is rising. The hardest withdrawal days are behind you.', text: 'Bronchial tubes relax, breathing gets easier, energy increases. Withdrawal peaks in the first 3 days.', src: 'NHS · US National Cancer Institute' },
+    { at: 14 * DAY_MS, when: '2 weeks', you: 'Your circulation is improving and your lungs are working better. Blood reaches your hands, feet and muscles more easily, and it keeps improving up to 12 weeks.', text: 'Between 2 and 12 weeks, circulation improves and lung function increases.', src: 'WHO' },
+    { at: 28 * DAY_MS, when: '28 days', you: 'You are past 28 days. People who reach this point are 5 times more likely to stay smoke-free for good.', text: 'Reaching 28 days smoke-free makes quitting for good 5 times more likely.', src: 'NHS' },
+    { at: 42 * DAY_MS, when: '6 weeks', you: 'Your "good" HDL cholesterol has gone up. Across dozens of studies it rises soon after quitting, and in a 1-year trial it rose about 5% despite weight gain.', text: 'HDL cholesterol rises soon after quitting.', src: 'Biomarker Research 2013 (meta-analysis) · American Heart Journal 2011' },
+    { at: 90 * DAY_MS, when: '3 months', you: 'Coughing, wheezing and breathlessness are fading as your lung function climbs by up to 10%.', text: 'Between 3 and 9 months, lung function increases by up to 10%; cough and wheeze improve.', src: 'NHS · WHO' },
+    { at: 365 * DAY_MS, when: '1 year', you: 'Your risk of a heart attack is now about half of what it would be if you still smoked.', text: 'Risk of coronary heart disease is about half that of a smoker.', src: 'WHO' },
+    { at: 5 * 365 * DAY_MS, when: '5 years', you: 'Your stroke risk is falling toward that of someone who never smoked.', text: 'Stroke risk falls to that of a non-smoker 5 to 15 years after quitting.', src: 'WHO' },
+    { at: 10 * 365 * DAY_MS, when: '10 years', you: 'Your lung cancer risk is about half that of a smoker, and risk of mouth, throat, oesophagus, bladder and pancreas cancer is lower too.', text: 'Lung cancer risk is about half that of a smoker.', src: 'WHO' },
+    { at: 15 * 365 * DAY_MS, when: '15 years', you: 'Your heart disease risk is now the same as a non-smoker’s.', text: 'Risk of coronary heart disease is that of a non-smoker.', src: 'WHO' },
   ],
   alcohol: [
-    { at: 1 * DAY_MS, when: '1 day', text: 'After long, heavy drinking, withdrawal often peaks 24–48 hours after the last drink. Confusion, hallucinations or seizures need urgent medical care.', src: 'Harvard Health' },
-    { at: 4 * DAY_MS, when: '4 days', text: 'Mild withdrawal usually lasts no more than 3 days after it starts.', src: 'Carlat Report (clinical fact sheet)' },
-    { at: 14 * DAY_MS, when: '2 weeks', text: 'Alcohol-related fatty liver is reversible; after about 2 weeks without alcohol the liver should return to normal.', src: 'NHS inform' },
-    { at: 30 * DAY_MS, when: '1 month', text: 'In regular drinkers, one month off alcohol lowered insulin resistance, blood pressure and weight on average.', src: 'BMJ Open, 2018' },
-    { at: 90 * DAY_MS, when: '3 months', text: 'With several months off alcohol, a fatty liver can fully heal its damaged cells.', src: 'British Liver Trust' },
-    { at: 180 * DAY_MS, when: '6 months', text: 'After heavy drinking, DNA damage in blood cells decreases within a few months to several years of stopping.', src: 'IARC (WHO cancer agency)' },
-    { at: 365 * DAY_MS, when: '1 year', text: 'Stopping alcohol lowers the risk of mouth and oesophageal cancer; long-term cessation shows the clearest effect.', src: 'IARC (WHO cancer agency)' },
+    { at: 1 * DAY_MS, when: '1 day', you: 'After long, heavy drinking, withdrawal peaks at 24–48 hours; confusion, hallucinations or seizures need urgent medical care.', text: 'After heavy drinking, withdrawal peaks 24–48 hours after the last drink.', src: 'Harvard Health' },
+    { at: 4 * DAY_MS, when: '4 days', you: 'The physical peak is behind you. Mild withdrawal usually lasts no more than 3 days.', text: 'Mild withdrawal usually lasts no more than 3 days after it starts.', src: 'Carlat Report (clinical fact sheet)' },
+    { at: 7 * DAY_MS, when: '1 week', min: 14, you: 'Your blood pressure is coming down. In 36 trials, people who drank heavily and cut back lowered their top blood pressure number by up to 5.5 mmHg.', text: 'Cutting heavy drinking lowers systolic blood pressure (up to 5.5 mmHg in those drinking 6+ drinks a day).', src: 'Lancet Public Health 2017 · 36 trials, 2,865 people' },
+    { at: 14 * DAY_MS, when: '2 weeks', you: 'If alcohol had put fat in your liver, it should now be back to normal. Two weeks without alcohol is what it takes.', text: 'Alcohol-related fatty liver should return to normal after 2 weeks without alcohol.', src: 'NHS inform' },
+    { at: 15 * DAY_MS, when: '2 weeks', you: 'Your brain is rebuilding. MRI scans showed gray matter volume starting to return within the first 14 days without alcohol.', text: 'Brain gray matter volume begins to recover within 14 days of abstinence.', src: 'Alcohol Clin Exp Res 2013 · 49 patients in alcohol treatment' },
+    { at: 28 * DAY_MS, when: '4 weeks', you: 'Your liver enzyme GGT, which drinking pushes up, returns to normal within 2–6 weeks. A doctor’s blood test would now show a calmer liver.', text: 'GGT (liver enzyme raised by drinking) returns to normal 2–6 weeks after stopping.', src: 'Clinical biomarker review (PMC)' },
+    { at: 30 * DAY_MS, when: '1 month', you: 'In 94 regular drinkers who stopped for a month, insulin resistance fell 26%, blood pressure 6% and weight 1.5%, and two cancer-linked growth factors dropped sharply.', text: 'One month without alcohol lowered insulin resistance (−26%), blood pressure (−6%), weight (−1.5%) and cancer-related growth factors.', src: 'BMJ Open 2018 · 94 regular drinkers' },
+    { at: 90 * DAY_MS, when: '3 months', you: 'A liver with alcohol-related fat needs several months off to fully heal its damaged cells. You have given it that time.', text: 'After several months off alcohol, a fatty liver can fully heal its damaged cells.', src: 'British Liver Trust' },
+    { at: 180 * DAY_MS, when: '6 months', you: 'Your cells are repairing. After heavy drinking, DNA damage in blood cells falls within months to years of stopping, and you are inside that window.', text: 'After heavy drinking, DNA damage in blood cells decreases within a few months to several years of stopping.', src: 'IARC (WHO cancer agency) 2024' },
+    { at: 365 * DAY_MS, when: '1 year', you: 'Stopping alcohol lowers the risk of mouth and oesophageal cancer, and the benefit grows the longer you stay alcohol-free.', text: 'Stopping alcohol lowers the risk of mouth and oesophageal cancer; long-term cessation shows the clearest effect.', src: 'IARC (WHO cancer agency) 2024' },
   ],
 };
+/* items with min: shown only when the old weekly habit was at least that many beers */
+const healthItems = k => HEALTH[k].filter(i => !i.min || (k === 'alcohol' && state.drinks >= i.min));
 
 const $ = s => document.querySelector(s);
 const app = $('#app'), nav = $('#nav'), modal = $('#modal'), toastEl = $('#toast');
@@ -234,7 +240,7 @@ function milestones(d, target) {
   return { next: all.find(m => m > d) ?? null, prev: [...all].reverse().find(m => m <= d) ?? 0, reached: MILESTONES.filter(m => m <= d) };
 }
 function health(k) {
-  const el = elapsedK(k), items = HEALTH[k];
+  const el = elapsedK(k), items = healthItems(k);
   const reached = items.filter(i => i.at <= el);
   return { last: reached[reached.length - 1] || null, next: items.find(i => i.at > el) || null, el, reached: reached.length };
 }
@@ -300,30 +306,38 @@ function paceText(e, s) {
   return [per, p].filter(Boolean).join(' · ');
 }
 
-/* ---------- motivation: short, true lines from your own records ---------- */
-function insightLines() {
-  const out = [], t = today();
-  for (const k of tracked()) {
-    const d = daysK(k), r = K(k);
-    const longest = Math.max(d, ...r.previous.map(periodDays));
-    if (r.previous.length && d >= longest && d > 0) out.push(`Longest ${KIND[k].free.toLowerCase()} run on record: this one, ${d} days.`);
-    else if (r.previous.length) out.push(`${KIND[k].free} now: ${d} days. Your longest: ${longest}.`);
-    const ms = milestones(d, r.target);
-    if (ms.next && ms.next - d <= 7) out.push(`${ms.next} days ${KIND[k].free.toLowerCase()} in ${plural(ms.next - d, 'day')}.`);
-    const h = health(k);
-    if (h.next && h.next.at - h.el < 7 * DAY_MS) out.push(`In ${fmtIn(h.next.at - h.el)}: ${h.next.text.charAt(0).toLowerCase() + h.next.text.slice(1)}`);
-  }
-  const m = sessionsIn(null, t.slice(0, 7) + '-01', t);
-  if (m.length) out.push(`This month: ${plural(m.length, 'session')}, ${hours(m.reduce((s, x) => s + num(x.minutes), 0))} h of training.`);
-  const run = goalRun();
-  if (run > 1) out.push(`Weekly training target met ${run} weeks in a row.`);
-  const e = upcomingExams()[0];
-  if (e) { const s = examStats(e); if (s.total && s.daysLeft > 0) out.push(`${e.name}: ${n1(s.remaining)} ${unitWord(e.unit, s.remaining)} left, ${plural(s.daysLeft, 'day')} to go.`); }
-  const ck = Object.keys(state.journal).filter(d => d >= shift(t, -6) && d <= t).length;
-  if (ck >= 3) out.push(`Check-ins in the last 7 days: ${ck}.`);
-  return out;
+/* ---------- messages: personal, short, true (computed from your records) ---------- */
+function winLine(k) {
+  const r = K(k), el = elapsedK(k), d = Math.floor(el / DAY_MS), free = KIND[k].free.toLowerCase();
+  const longest = r.previous.length ? Math.max(...r.previous.map(periodDays)) : 0;
+  if (d < 1) return `${plural(Math.floor(el / HOUR), 'hour')} ${free}. Every hour counts from here.`;
+  if ([...MILESTONES, r.target].includes(d)) return `${d} days ${free}. You made it.`;
+  if (r.previous.length && d > longest) return `${d} days ${free}. Your longest run ever.`;
+  if (r.previous.length) return `${d} days ${free}. ${longest - d + 1} more and you beat your record of ${longest}.`;
+  return `You have done ${d} days ${free}.`;
 }
-const lineOfDay = () => { const l = insightLines(); return l.length ? l[utc(today()) / DAY_MS % l.length] : ''; };
+function dayLine() {
+  const t = today(), c = [];
+  for (const e of upcomingExams()) {
+    const s = examStats(e), u = unitWord(e.unit, 2);
+    if (s.daysLeft === 0) c.push([0, `${e.name} is today. You prepared ${n1(s.done)} ${unitWord(e.unit, s.done)}. Go do it.`]);
+    else if (s.daysLeft === 1) c.push([1, `${e.name} is tomorrow. You have ${n1(s.done)}${s.total ? ' of ' + n1(s.total) : ''} ${u} behind you.`]);
+    else if (s.pace === 'behind' && s.daysLeft <= 21) c.push([2, `${e.name} in ${s.daysLeft} days. You are ${n1(Math.round(-s.diff))} ${unitWord(e.unit, Math.round(-s.diff))} behind. ${n1(Math.round(s.perDay * 10) / 10)} a day gets you there.`]);
+    else if (s.pace === 'ahead' || s.pace === 'done') c.push([5, `${e.name} in ${s.daysLeft} days. You are ${s.pace === 'done' ? 'at your target' : `${n1(Math.round(s.diff))} ${unitWord(e.unit, Math.round(s.diff))} ahead of plan`}.`]);
+  }
+  const g = goalTypes();
+  if (g.length) {
+    const ws = weekStart(), need = g.reduce((n, x) => n + state.goals[x], 0);
+    const done = g.reduce((n, x) => n + Math.min(state.goals[x], sessionsIn(x, ws, t).length), 0), run = goalRun();
+    if (done >= need) c.push([3, run > 1 ? `Weekly training target done. ${run} weeks in a row.` : 'Weekly training target done. You did what you planned.']);
+    else if (need - done <= 2) c.push([4, `${done} of ${need} sessions this week. ${need - done} more and the week is yours.`]);
+  }
+  if (state.training.some(x => x.date === t)) { const m = sessionsIn(null, t.slice(0, 7) + '-01', t).length; c.push([6, `You trained today. That is ${plural(m, 'session')} this month.`]); }
+  const ck = Object.keys(state.journal).filter(d => d >= shift(t, -6) && d <= t).length;
+  if (ck >= 5) c.push([7, `You checked in ${ck} of the last 7 days.`]);
+  c.sort((a, b) => a[0] - b[0]);
+  return c.length ? c[0][1] : '';
+}
 
 /* ---------- toast ---------- */
 let toastTimer, toastActions = [];
@@ -418,14 +432,21 @@ function heroHtml() {
     ${kinds.length > 1 ? `<div class="seg hero-seg" role="tablist">${kinds.map(x => `<button role="tab" aria-selected="${x === k}" class="${x === k ? 'on' : ''}" data-act="hero" data-k="${x}">${KIND[x].free}<em>${daysK(x)}d</em></button>`).join('')}</div>` : `<p class="eyebrow">${KIND[k].free}</p>`}
     <div class="counter"><span class="number" id="counter">${d}</span><span class="unit">${d === 1 ? 'day' : 'days'}</span></div>
     <p class="clock" id="clock"></p>
+    <p class="win">${I.check}<span>${esc(winLine(k))}</span></p>
     ${ms.next ? `<div class="track" role="progressbar" aria-valuemin="${ms.prev}" aria-valuemax="${ms.next}" aria-valuenow="${d}" aria-label="Progress to ${ms.next} days"><i style="width:${pct}%"></i></div>
-    <div class="row small"><span>${ms.next === r.target ? 'Goal' : 'Next'} · ${ms.next} days</span><span>${plural(ms.next - d, 'day')} to go</span></div>` : ''}
+    <p class="goalline">${ms.next === r.target ? 'Your goal' : 'Next goal'}: <b>${ms.next} days</b> · ${plural(ms.next - d, 'day')} to go</p>` : ''}
     ${facts.length ? `<div class="facts f${facts.length}">${facts.map(([l, v, u]) => `<div><small>${l}</small><b>${v}${u ? `<em>${u}</em>` : ''}</b></div>`).join('')}</div>`
       : `<button class="linkrow" data-act="settings"><span>Add your old ${k === 'alcohol' ? 'weekly drinking' : 'daily smoking'} habit to see what you no longer spend</span>${I.chev}</button>`}
-    ${h.last || h.next ? `<button class="body-note" data-act="timeline" data-k="${k}">
-      <small class="eyebrow">${h.last ? `Your body · after ${esc(h.last.when)}` : `Your body · first change in ${esc(fmtIn(h.next.at - h.el))}`}</small><p>${esc((h.last || h.next).text)}</p>
-      <small class="src">${h.last ? esc(h.last.src) : esc(h.next.src)}${h.last && h.next ? ` · next in ${esc(fmtIn(h.next.at - h.el))}` : ''} ›</small></button>` : ''}
   </section>`;
+}
+function bodyHtml() {
+  const k = heroKind;
+  if (!k || !tracked().includes(k)) return '';
+  const h = health(k);
+  if (!h.last && !h.next) return '';
+  return `<button class="body-note" data-act="timeline" data-k="${k}">
+      <small class="eyebrow">${h.last ? `Right now in your body · ${esc(KIND[k].free.toLowerCase())}` : `First change in ${esc(fmtIn(h.next.at - h.el))}`}</small><p>${esc(h.last ? h.last.you : h.next.text)}</p>
+      <small class="src">${esc((h.last || h.next).src)}${h.last && h.next ? ` · next change in ${esc(fmtIn(h.next.at - h.el))}` : ''} ›</small></button>`;
 }
 function examCard(e, compact = false) {
   const s = examStats(e);
@@ -446,7 +467,7 @@ function examCard(e, compact = false) {
 function home() {
   const t = today(), logged = state.training.filter(x => x.date === t), j = state.journal[t];
   const evening = new Date().getHours() >= EVENING_HOUR && !j;
-  const line = lineOfDay();
+  const line = dayLine();
   const checkin = `<button class="checkin ${j ? 'done' : ''} ${evening ? 'evening' : ''}" data-act="note" data-date="${t}">
       <span class="ci-ico">${j ? I.check : ''}</span>
       <span class="ci-text"><b>${j ? 'Check-in done' : evening ? 'Evening check-in' : 'Daily check-in'}</b>
@@ -472,6 +493,7 @@ function home() {
     <div class="quickgrid">${TYPES.map(x => `<button class="quick" data-act="quick" data-type="${x}" aria-label="Log ${TYPE_LABEL[x]} session now"><span>${TYPE_LABEL[x]}</span>${I.plus}</button>`).join('')}</div>
     ${logged.map(x => `<button class="logline" data-act="edittrain" data-id="${esc(x.id)}"><span>${I.check}${esc(TYPE_LABEL[x.type] || x.type)}</span><small>${esc(x.minutes)} min${x.intensity ? ' · RPE ' + esc(x.intensity) : ''}</small>${I.chev}</button>`).join('')}
   </section>
+  ${bodyHtml()}
   ${evening ? '' : checkin}
   ${ex.length ? `<section class="block"><div class="row head"><h2>Next exam</h2>${ex.length > 1 ? `<button class="textbtn" data-view="Study">+${ex.length - 1} more ›</button>` : ''}</div>${examCard(ex[0], true)}</section>` : ''}
   <section class="block">
@@ -748,7 +770,8 @@ async function quickLog(type) {
   const x = { id: crypto.randomUUID(), type, date: today(), minutes: lastMinutes(type), intensity: null, style: null, rounds: null, notes: '' };
   state.training.push(x);
   await save(); render();
-  toast(`${TYPE_LABEL[type]} · ${x.minutes} min logged`, [
+  const wk = sessionsIn(type, weekStart(), today()).length, gl = state.goals[type];
+  toast(gl ? `${TYPE_LABEL[type]} logged · ${wk} of ${gl} this week` : `${TYPE_LABEL[type]} · ${x.minutes} min logged`, [
     { label: 'Edit', fn: () => trainForm(type, state.training.find(a => a.id === x.id)) },
     { label: 'Undo', fn: async () => { state.training = state.training.filter(a => a.id !== x.id); await save(); render(); toast('Session removed'); } }
   ]);
@@ -835,7 +858,7 @@ function timelineSheet(k) {
   show({
     title: `${KIND[k].free} · body timeline`,
     body: `<p class="muted small">Typical changes reported by public-health sources. Timing differs between people; this is not medical advice.</p>
-      <ol class="timeline">${HEALTH[k].map(i => { const done = i.at <= h.el; return `<li class="${done ? 'done' : ''}"><span class="tl-dot" aria-hidden="true">${done ? I.check : ''}</span><div><b>${esc(i.when)}</b>${done ? '' : `<small> · in ${esc(fmtIn(i.at - h.el))}</small>`}<p>${esc(i.text)}</p><small class="src">${esc(i.src)}</small></div></li>`; }).join('')}</ol>`
+      <ol class="timeline">${healthItems(k).map(i => { const done = i.at <= h.el; return `<li class="${done ? 'done' : ''}"><span class="tl-dot" aria-hidden="true">${done ? I.check : ''}</span><div><b>${esc(i.when)}</b>${done ? '' : `<small> · in ${esc(fmtIn(i.at - h.el))}</small>`}<p>${esc(done ? i.you : i.text)}</p><small class="src">${esc(i.src)}</small></div></li>`; }).join('')}</ol>`
   });
 }
 

@@ -1,6 +1,6 @@
 // Disciplina service worker. Bump VERSION with every release (must match APP_VERSION in app.js).
 // It only manages the app-shell cache; it never touches localStorage (your records).
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 const CACHE = 'forge-shell-' + VERSION;
 const FILES = ['./', './index.html', './style.css?v=' + VERSION, './app.js?v=' + VERSION, './manifest.webmanifest', './icon.svg', './apple-touch-icon.png', './icon-192.png', './icon-512.png'];
 
