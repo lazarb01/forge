@@ -11,6 +11,9 @@ Open http://localhost:8000. Localhost and the published site have separate stora
     cd ~/Downloads/forge && git add . && git commit -m "Update Disciplina" && git push
 GitHub Pages: https://lazarb01.github.io/forge/
 
+## Language
+Settings → Language switches the whole app between English and Serbian (Latin). The choice is stored unencrypted under `forge-v1-lang`; it is not personal data.
+
 ## Data and security
 - Records live in localStorage under the key `forge-v1` as `{salt, iv, data}` (base64).
 - Encryption: AES-GCM-256 with a fresh 12-byte IV per save; key from the passphrase via PBKDF2-SHA256, 600,000 iterations, 16-byte random salt. The key is non-extractable and only in memory.
