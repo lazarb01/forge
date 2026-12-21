@@ -3,12 +3,28 @@
    DATA COMPATIBILITY: the storage key, the {salt,iv,data} envelope, PBKDF2-SHA256 600k -> AES-GCM-256
    and all existing fields are unchanged since v1. New fields are added only through migrate(). */
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.6.0';
 const KEY = 'forge-v1';                   // never rename: existing encrypted records live here
 const SAFETY_PREFIX = 'forge-v1-safety-'; // encrypted copies kept before a migration or a restore
-const SCHEMA = 3;
-const TYPES = ['Gym', 'BJJ', 'Run'];
-const TYPE_LABEL_EN = { Gym: 'Strength', BJJ: 'Jiu-jitsu', Run: 'Run' };
+const SCHEMA = 4;
+/* Activities (v2.6). Sessions store the activity id in `type`. The three original ids stay 'Gym', 'BJJ', 'Run'
+   so every session logged before v2.6 keeps pointing at the right activity. */
+const BUILTIN = ['Gym', 'BJJ', 'Run'];
+const ACT_KINDS = ['strength', 'cardio', 'combat', 'other'];
+const PRESETS = [
+  { id: 'Gym', kind: 'strength', en: 'Strength', sr: 'Teretana' },
+  { id: 'BJJ', kind: 'combat', en: 'Jiu-jitsu', sr: 'BJJ' },
+  { id: 'Run', kind: 'cardio', en: 'Run', sr: 'Trčanje' },
+  { id: 'p-walk', kind: 'cardio', en: 'Walk', sr: 'Šetnja' },
+  { id: 'p-cycle', kind: 'cardio', en: 'Cycling', sr: 'Biciklizam' },
+  { id: 'p-swim', kind: 'cardio', en: 'Swimming', sr: 'Plivanje' },
+  { id: 'p-yoga', kind: 'other', en: 'Yoga', sr: 'Joga' },
+  { id: 'p-box', kind: 'combat', en: 'Boxing', sr: 'Boks' },
+  { id: 'p-football', kind: 'other', en: 'Football', sr: 'Fudbal' },
+  { id: 'p-mobility', kind: 'other', en: 'Mobility', sr: 'Mobilnost' },
+];
+const presetOf = id => PRESETS.find(p => p.id === id);
+const COLORS = 6;
 const METRICS = ['Mood', 'Energy', 'Sleep', 'Craving', 'Stress'];
 const HIGH_IS_BAD = ['Craving', 'Stress'];
 const MILESTONES = [1, 3, 7, 14, 30, 60, 90, 180, 365, 500, 730, 1000, 1461, 1826];
@@ -18,7 +34,6 @@ const KIND_EN = {
   alcohol: { label: 'Alcohol', free: 'Alcohol-free', event: 'Alcohol recorded', slip: 'Record alcohol use', unit: 'drink' },
   smoking: { label: 'Smoking', free: 'Smoke-free', event: 'Smoking recorded', slip: 'Record smoking', unit: 'cigarette' },
 };
-const TYPE_LABEL = new Proxy(TYPE_LABEL_EN, { get: (o, k) => SR_() ? SR_TYPE[k] ?? o[k] : o[k] });
 const KIND = new Proxy(KIND_EN, { get: (o, k) => SR_() ? SR_KIND[k] ?? o[k] : o[k] });
 const UNITS_EN = {
   blocks: { label: 'Study blocks', hint: '1 block = 90 min', one: 'block', many: 'blocks', chips: [1, 2, 3, 4] },
@@ -45,7 +60,6 @@ function srForm(n, w) {
 const word = (n, w) => SR_() ? srForm(n, w) : (n === 1 ? w : w + 's');
 const ML = { Mood: 'Raspoloženje', Energy: 'Energija', Sleep: 'San', Craving: 'Žudnja', Stress: 'Stres' };
 const ml = m => SR_() ? ML[m] || m : m;
-const SR_TYPE = { Gym: 'Teretana', BJJ: 'BJJ', Run: 'Trčanje' };
 const SR_KIND = {
   alcohol: { label: 'Alkohol', free: 'Bez alkohola', event: 'Zabeležen alkohol', slip: 'Zabeleži alkohol', unit: 'piće' },
   smoking: { label: 'Pušenje', free: 'Bez cigareta', event: 'Zabeleženo pušenje', slip: 'Zabeleži cigaretu', unit: 'cigareta' },
@@ -279,9 +293,11 @@ function safetyCopy(tag, overwrite = false) {
     if (raw && (overwrite || !localStorage.getItem(k))) localStorage.setItem(k, raw);
   } catch { /* storage full: the main record is untouched */ }
 }
+/* A new log starts empty; the setup screen fills in what the person wants to track. */
 function fresh(start) {
-  return { schemaVersion: SCHEMA, start, drinks: 0, spend: 0, beerCalories: 215, goals: { Gym: 4, BJJ: 3, Run: 0 }, target: 90, training: [], journal: {}, drinking: [], previous: [], lastBackup: null,
-    tracks: { alcohol: true, smoking: false }, smoking: { start: null, perDay: 0, packPrice: 0, perPack: 20, target: 90, previous: [], relapses: [] }, exams: [] };
+  return { schemaVersion: SCHEMA, start, drinks: 0, spend: 0, beerCalories: 215, goals: {}, target: 90, training: [], journal: {}, drinking: [], previous: [], lastBackup: null,
+    tracks: { alcohol: false, smoking: false }, smoking: { start: null, perDay: 0, packPrice: 0, perPack: 20, target: 90, previous: [], relapses: [] }, exams: [],
+    activities: [], modules: { study: false }, currency: 'RSD', setup: 'pending' };
 }
 const isDateish = s => typeof s === 'string' && !isNaN(new Date(s));
 /* Idempotent: running it twice gives the same result. Never deletes records. */
@@ -295,7 +311,8 @@ function migrate(s) {
   s.target = num(s.target) > 0 ? num(s.target) : 90;
   const g = s.goals && typeof s.goals === 'object' ? s.goals : {};
   s.goals = { ...g };
-  for (const t of TYPES) s.goals[t] = Math.max(0, num(g[t], { Gym: 4, BJJ: 3, Run: 0 }[t]));
+  // v2.3 defaults apply only to records from before v2.6 (a v2.6 log starts with its own activity list)
+  if (!Array.isArray(s.activities)) for (const t of BUILTIN) s.goals[t] = Math.max(0, num(g[t], { Gym: 4, BJJ: 3, Run: 0 }[t]));
   if (!Array.isArray(s.training)) s.training = [];
   if (!Array.isArray(s.drinking)) s.drinking = [];
   if (!Array.isArray(s.previous)) s.previous = [];
@@ -305,10 +322,10 @@ function migrate(s) {
     const x = { ...t };
     const i = num(x.intensity, NaN);
     x.intensity = i >= 1 && i <= 10 ? i : null;
-    if (x.type === 'BJJ') {
-      x.style = x.style === 'Gi' || x.style === 'No-Gi' ? x.style : null;
-      x.rounds = num(x.rounds, NaN); if (!Number.isFinite(x.rounds)) x.rounds = null;
-    } else { x.style = null; x.rounds = null; }
+    // v2.6: style and rounds are kept for any activity (older versions only filled them for BJJ)
+    x.style = x.style === 'Gi' || x.style === 'No-Gi' ? x.style : null;
+    x.rounds = num(x.rounds, NaN); if (!Number.isFinite(x.rounds)) x.rounds = null;
+    x.type = typeof x.type === 'string' && x.type ? x.type : 'Gym';
     x.notes = typeof x.notes === 'string' ? x.notes : (x.notes == null ? '' : String(x.notes));
     x.minutes = Math.max(0, num(x.minutes));
     if (!x.id) x.id = crypto.randomUUID();
@@ -346,6 +363,25 @@ function migrate(s) {
     x.logs = (Array.isArray(x.logs) ? x.logs : []).filter(l => l && typeof l === 'object').map(l => ({ ...l, id: l.id || crypto.randomUUID(), date: validDate(l.date) ? l.date : x.created, amount: Math.max(0, num(l.amount)) }));
     return x;
   });
+  // --- schema 4 (v2.6): your own activity list, optional study module, currency.
+  // Records from before v2.6 get the three original activities, so nothing changes for them.
+  const seen = new Set();
+  let acts = Array.isArray(s.activities) ? s.activities : BUILTIN.map((id, i) => ({ id, color: i }));
+  acts = acts.filter(a => a && typeof a === 'object' && typeof a.id === 'string' && a.id && !seen.has(a.id) && seen.add(a.id)).map((a, i) => ({ ...a,
+    kind: ACT_KINDS.includes(a.kind) ? a.kind : presetOf(a.id)?.kind || 'other',
+    name: typeof a.name === 'string' && a.name.trim() ? a.name.trim().slice(0, 40) : null,
+    archived: a.archived === true,
+    color: Number.isInteger(a.color) && a.color >= 0 && a.color < COLORS ? a.color : i % COLORS }));
+  // a session whose activity is unknown keeps its history under a hidden activity of that name
+  for (const t of s.training) if (t && typeof t === 'object' && !seen.has(t.type)) {
+    seen.add(t.type);
+    acts.push({ id: t.type, kind: presetOf(t.type)?.kind || 'other', name: presetOf(t.type) ? null : String(t.type).slice(0, 40), archived: true, color: acts.length % COLORS });
+  }
+  s.activities = acts;
+  for (const a of acts) s.goals[a.id] = Math.max(0, num(s.goals[a.id]));
+  const md = s.modules && typeof s.modules === 'object' ? s.modules : {};
+  s.modules = { ...md, study: md.study !== false };
+  s.currency = typeof s.currency === 'string' && s.currency.trim() ? s.currency.trim().slice(0, 6) : 'RSD';
   s.schemaVersion = Math.max(SCHEMA, num(s.schemaVersion));
   return JSON.stringify(s) !== before;
 }
@@ -387,11 +423,11 @@ function health(k) {
 function factsFor(k) {
   const f = [], el = elapsedK(k);
   if (k === 'alcohol') {
-    if (state.spend > 0) f.push(['Saved', nf(el / WEEK_MS * state.spend), 'RSD']);
+    if (state.spend > 0) f.push(['Saved', nf(el / WEEK_MS * state.spend), cur()]);
     if (state.drinks > 0) f.push(['Beers skipped', nf(Math.floor(el / WEEK_MS * state.drinks)), ''], ['Kcal · 7 days', nf(weeklyCalories()), '']);
   } else {
     const s = state.smoking;
-    if (s.perDay > 0 && s.packPrice > 0) f.push(['Saved', nf(el / DAY_MS * s.perDay / s.perPack * s.packPrice), 'RSD']);
+    if (s.perDay > 0 && s.packPrice > 0) f.push(['Saved', nf(el / DAY_MS * s.perDay / s.perPack * s.packPrice), cur()]);
     if (s.perDay > 0) f.push(['Cigarettes skipped', nf(Math.floor(el / DAY_MS * s.perDay)), '']);
   }
   return f;
@@ -402,7 +438,31 @@ const weeklyCalories = () => Math.round(Math.max(0, state.drinks) * beerCalories
 /* ---------- training helpers ---------- */
 const sessionsIn = (type, a, b) => state.training.filter(t => (!type || t.type === type) && t.date >= a && t.date <= b);
 const firstTraining = () => state.training.reduce((m, t) => !m || t.date < m ? t.date : m, null);
-const goalTypes = () => TYPES.filter(t => state.goals[t] > 0);
+const actById = id => state.activities.find(a => a.id === id);
+const actName = id => { const a = actById(id), p = presetOf(id); return a && a.name ? a.name : p ? T(p.en, p.sr) : String(id ?? ''); };
+const actKind = id => actById(id)?.kind || presetOf(id)?.kind || 'other';
+const actColor = id => actById(id)?.color ?? 0;
+const activeActs = () => state.activities.filter(a => !a.archived);
+/* active activities, plus removed ones that still have sessions in the range (so history stays readable) */
+const shownActs = (a, b) => state.activities.filter(x => !x.archived || sessionsIn(x.id, a, b).length);
+const KIND_ACT = { strength: ['Strength training', 'Snaga'], cardio: ['Cardio', 'Kardio'], combat: ['Combat sport', 'Borilački sport'], other: ['Other', 'Ostalo'] };
+const kindLabel = k => T(...KIND_ACT[k]);
+function nextColor() {
+  // prefer a colour no activity uses (removed ones still appear in older charts), then one no active activity uses
+  const all = new Set(state.activities.map(a => a.color)), used = new Set(activeActs().map(a => a.color));
+  for (let i = 0; i < COLORS; i++) if (!all.has(i)) return i;
+  for (let i = 0; i < COLORS; i++) if (!used.has(i)) return i;
+  return activeActs().length % COLORS;
+}
+/* Adds a suggested activity, or brings back a removed one. Returns the activity. */
+function addActivity(id) {
+  let a = actById(id);
+  if (a) { if (a.archived) { if (activeActs().some(x => x.color === a.color)) a.color = nextColor(); a.archived = false; } }
+  else { const p = presetOf(id); a = { id, kind: p?.kind || 'other', name: null, archived: false, color: nextColor() }; state.activities.push(a); }
+  state.goals[a.id] = Math.max(0, num(state.goals[a.id]));
+  return a;
+}
+const goalTypes = () => activeActs().map(a => a.id).filter(t => state.goals[t] > 0);
 function weekMet(ws) {
   const g = goalTypes(); if (!g.length) return null;
   return g.every(t => sessionsIn(t, ws, shift(ws, 6)).length >= state.goals[t]);
@@ -419,9 +479,14 @@ function goalRun() {
 }
 const ratingLine = j => METRICS.filter(m => j && j[m]).map(m => `${ml(m)} ${j[m]}`).join(' · ');
 
-/* ---------- exams ---------- */
-const upcomingExams = () => state.exams.filter(e => !e.archived && e.date >= today()).sort((a, b) => a.date.localeCompare(b.date));
-const pastExams = () => state.exams.filter(e => e.archived || e.date < today()).sort((a, b) => b.date.localeCompare(a.date));
+/* ---------- exams (optional module; when it is off the exams stay stored but are not shown) ---------- */
+const studyMod = () => state.modules.study !== false;
+const exams = () => studyMod() ? state.exams : [];
+const cur = () => state.currency || 'RSD';
+/* Craving belongs to the timers; without a timer it is not asked (stored values are kept) */
+const metricsNow = () => tracked().length ? METRICS : METRICS.filter(m => m !== 'Craving');
+const upcomingExams = () => exams().filter(e => !e.archived && e.date >= today()).sort((a, b) => a.date.localeCompare(b.date));
+const pastExams = () => exams().filter(e => e.archived || e.date < today()).sort((a, b) => b.date.localeCompare(a.date));
 function examStats(e) {
   const logged = e.logs.reduce((s, l) => s + l.amount, 0), done = e.baseline + logged;
   const daysLeft = daysBetween(e.date, today());
@@ -508,7 +573,7 @@ function yourNumbers() {
   let cs = 0, d = state.journal[t] ? t : shift(t, -1);
   while (state.journal[d] && cs < 3660) { cs++; d = shift(d, -1); }
   if (cs >= 3) out.push({ p: 4, v: cs, l: T('days of check-ins in a row', `${word(cs, 'day')} zaredom sa dnevnim zapisom`), s: T('daily reflection', 'svakodnevno razmišljanje') });
-  const wk = state.exams.flatMap(e => e.logs.filter(l => l.date >= weekStart() && l.date <= t).map(l => ({ ...l, unit: e.unit })));
+  const wk = exams().flatMap(e => e.logs.filter(l => l.date >= weekStart() && l.date <= t).map(l => ({ ...l, unit: e.unit })));
   const blocks = wk.filter(l => l.unit === 'blocks').reduce((a, l) => a + l.amount, 0);
   if (blocks) out.push({ p: 3, v: n1(blocks), l: T(`study ${blocks === 1 ? 'block' : 'blocks'} this week`, `${word(blocks, 'block')} učenja ove nedelje`), s: T(`${hours(blocks * 90)} h of focused study`, `${hours(blocks * 90)} h fokusiranog učenja`) });
   return out.sort((a, b) => a.p - b.p).slice(0, 4);
@@ -542,8 +607,7 @@ function lockScreen() {
       <h1>${exists ? 'Unlock' : 'Start your log'}</h1>
       <p class="muted">${exists ? 'Your records are encrypted on this device.' : 'Records are encrypted on this device. No account, no cloud.'}</p>
       <label class="field"><span>Passphrase${exists ? '' : ' · at least 8 characters'}</span><input type="password" name="pass" required minlength="8" autocomplete="${exists ? 'current-password' : 'new-password'}" enterkeyhint="go"></label>
-      ${exists ? '' : `<label class="field"><span>Confirm passphrase</span><input type="password" name="confirm" required minlength="8" autocomplete="new-password"></label>
-      <label class="field"><span>Alcohol-free since</span><input type="datetime-local" name="start" required value="${today()}T00:00"></label>`}
+      ${exists ? '' : `<label class="field"><span>Confirm passphrase</span><input type="password" name="confirm" required minlength="8" autocomplete="new-password"></label>`}
       <p class="form-error" id="err" role="alert"></p>
       <button class="btn primary block">${exists ? 'Unlock' : 'Create private log'}</button>
     </form>
@@ -568,11 +632,11 @@ function lockScreen() {
         if (changed) { safetyCopy('schema' + SCHEMA); await save(); }
       } else {
         if (f.get('pass') !== f.get('confirm')) throw Error('Passphrases do not match.');
-        const start = new Date(f.get('start'));
-        if (isNaN(start) || start > new Date()) throw Error('Choose a date in the past.');
+        const start = new Date();
         salt = crypto.getRandomValues(new Uint8Array(16));
         key = await derive(f.get('pass'), salt);
         state = fresh(start.toISOString());
+        migrate(state);
         await save();
       }
       navigator.storage?.persist?.().catch(() => {});
@@ -591,11 +655,13 @@ async function lock() {
 }
 
 /* ---------- shell ---------- */
-const VIEWS = ['Today', 'Training', 'Study', 'History', 'Insights'];
+const VIEWS = () => ['Today', 'Training', ...(studyMod() ? ['Study'] : []), 'History', 'Insights'];
 function render() {
+  if (state.setup === 'pending') { setupScreen(); return; }
+  if (!VIEWS().includes(view)) view = 'Today';
   app.className = '';
   nav.hidden = false;
-  nav.innerHTML = VIEWS.map(v => `<button class="${view === v ? 'active' : ''}" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${I[v]}<span>${v}</span></button>`).join('');
+  nav.innerHTML = VIEWS().map(v => `<button class="${view === v ? 'active' : ''}" data-view="${v}" ${view === v ? 'aria-current="page"' : ''}>${I[v]}<span>${v}</span></button>`).join('');
   const views = { Today: home, Training: training, Study: study, History: history, Insights: insights };
   app.innerHTML = `<header class="top">
     <div class="brand">${MARK}<span>DISCIPLINA</span></div>
@@ -606,6 +672,54 @@ function render() {
   document.documentElement.lang = SR_() ? 'sr' : 'en';
   localize(app); localize(nav);
   tick();
+}
+
+/* ---------- first-run setup: pick what to track. Everything can be changed later in Settings. ---------- */
+function setupScreen() {
+  nav.hidden = true;
+  app.className = 'setup';
+  const now = toLocalInput(new Date());
+  app.innerHTML = `<header class="top"><div class="brand">${MARK}<span>DISCIPLINA</span></div></header>
+  <form id="setup">
+    <h1>${T('What do you want to track?', 'Šta želiš da pratiš?')}</h1>
+    <p class="muted lead">${T('Pick only what you need. You can change all of it later in Settings.', 'Izaberi samo ono što ti treba. Sve možeš kasnije da promeniš u Podešavanjima.')}</p>
+    <section class="panel">
+      <h2>${T('Training', 'Trening')}</h2>
+      <p class="muted small gap">${T('Tap what you train. Each one gets a one-tap button.', 'Označi šta treniraš. Svaka aktivnost dobija svoje dugme.')}</p>
+      <div class="chips pick">${PRESETS.map(p => `<label class="chip"><input type="checkbox" name="act" value="${p.id}"><span>${esc(T(p.en, p.sr))}</span></label>`).join('')}</div>
+      ${field(T('Your own · separate with commas', 'Svoje · odvoji zarezom'), 'custom', '', 'text', `maxlength="200" autocomplete="off" placeholder="${T('e.g. Tennis, Climbing', 'npr. Tenis, Penjanje')}"`)}
+    </section>
+    <section class="panel">
+      ${sw(T('Alcohol-free timer', 'Tajmer bez alkohola'), 'alcohol', false, T('Days without alcohol, money saved, body changes', 'Dani bez alkohola, ušteđen novac, promene u telu'), '.su-alc')}
+      <div class="su-alc grp" hidden>${field(T('Alcohol-free since', 'Bez alkohola od'), 'aStart', now, 'datetime-local')}</div>
+      ${sw(T('Smoke-free timer', 'Tajmer bez cigareta'), 'smoking', false, T('Days without cigarettes, money saved, body changes', 'Dani bez cigareta, ušteđen novac, promene u telu'), '.su-smk')}
+      <div class="su-smk grp" hidden>${field(T('Smoke-free since', 'Bez cigareta od'), 'sStart', now, 'datetime-local')}</div>
+      ${sw(T('Exams and study', 'Ispiti i učenje'), 'study', false, T('Countdown and progress for each exam', 'Odbrojavanje i napredak za svaki ispit'))}
+    </section>
+    <p class="muted small gap">${T('The daily check-in (mood, energy, sleep, stress) and the calendar are always there.', 'Dnevni zapis (raspoloženje, energija, san, stres) i kalendar su uvek tu.')}</p>
+    <p class="form-error" id="err" role="alert"></p>
+    <button class="btn primary block">${T('Start', 'Počni')}</button>
+  </form>`;
+  document.documentElement.lang = SR_() ? 'sr' : 'en';
+  $('#setup').onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target), err = $('#err');
+    err.textContent = '';
+    try {
+      const when = (on, v) => { if (!on) return null; const d = new Date(v); if (!v || isNaN(d) || d > new Date()) throw Error(T('Choose a start date up to now.', 'Izaberi datum početka do danas.')); return d.toISOString(); };
+      const alc = when(f.get('alcohol') === 'on', f.get('aStart')), smk = when(f.get('smoking') === 'on', f.get('sStart'));
+      for (const id of f.getAll('act')) addActivity(id);
+      for (const name of String(f.get('custom') || '').split(',').map(x => x.trim().slice(0, 40)).filter(Boolean))
+        if (!activeActs().some(a => actName(a.id).toLowerCase() === name.toLowerCase())) state.activities.push({ id: 'c-' + crypto.randomUUID(), kind: 'other', name, archived: false, color: nextColor() });
+      for (const a of state.activities) state.goals[a.id] = Math.max(0, num(state.goals[a.id]));
+      if (alc) { state.start = alc; state.tracks.alcohol = true; }
+      if (smk) { state.smoking.start = smk; state.tracks.smoking = true; }
+      state.modules.study = f.get('study') === 'on';
+      delete state.setup;
+      await save();
+      view = 'Today'; heroKind = null; render(); window.scrollTo(0, 0);
+    } catch (x) { err.textContent = x.message; }
+  };
 }
 
 /* ---------- Today ---------- */
@@ -659,36 +773,37 @@ function home() {
   const checkin = `<button class="checkin ${j ? 'done' : ''} ${evening ? 'evening' : ''}" data-act="note" data-date="${t}">
       <span class="ci-ico">${j ? I.check : ''}</span>
       <span class="ci-text"><b>${j ? 'Check-in done' : evening ? 'Evening check-in' : 'Daily check-in'}</b>
-      <small>${j ? esc(ratingLine(j) || T('Note saved', 'Beleška sačuvana')) + T(' · Edit', ' · Izmeni') : 'Mood, energy, sleep, craving, stress'}</small></span>${I.chev}</button>`;
-  const weekRows = TYPES.filter(x => state.goals[x] > 0 || sessionsIn(x, weekStart(), t).length).map(x => {
+      <small>${j ? esc(ratingLine(j) || T('Note saved', 'Beleška sačuvana')) + T(' · Edit', ' · Izmeni') : esc(cap(metricsNow().map(m => ml(m).toLowerCase()).join(', ')))}</small></span>${I.chev}</button>`;
+  const weekRows = state.activities.map(a => a.id).filter(x => (state.goals[x] > 0 && !actById(x).archived) || sessionsIn(x, weekStart(), t).length).map(x => {
     const n = sessionsIn(x, weekStart(), t).length, g = state.goals[x];
     const pips = g && g <= 7
       ? `<span class="pips" aria-hidden="true">${Array.from({ length: g }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</span>`
       : `<span class="bar" aria-hidden="true"><i style="width:${g ? Math.min(100, n / g * 100) : 0}%"></i></span>`;
-    return `<div class="goalrow"><span>${TYPE_LABEL[x]}</span>${pips}<b class="${g && n >= g ? 'met' : ''}">${n}${g ? ' / ' + g : ''}</b></div>`;
+    return `<div class="goalrow"><span>${actName(x)}</span>${pips}<b class="${g && n >= g ? 'met' : ''}">${n}${g ? ' / ' + g : ''}</b></div>`;
   }).join('');
   const lb = state.lastBackup ? daysBetween(today(), day(state.lastBackup)) : null;
   const records = state.training.length + Object.keys(state.journal).length + state.exams.length;
   const backupDue = records >= 5 && (lb === null || lb >= 14);
   const ex = upcomingExams();
-  const kinds = tracked();
+  const kinds = tracked(), acts = activeActs();
   return `<p class="dateline">${esc(fmtLong(t))}</p>
   ${line ? `<p class="todayline">${esc(line)}</p>` : ''}
   ${heroHtml()}
   ${evening ? checkin : ''}
   <section class="block">
-    <div class="row head"><h2>Log training</h2><small>${logged.length ? plural(logged.length, 'session') + T(' today', ' danas') : 'One tap · undo available'}</small></div>
-    <div class="quickgrid">${TYPES.map(x => `<button class="quick" data-act="quick" data-type="${x}" aria-label="${T('Log session now:', 'Upiši trening sada:')} ${TYPE_LABEL[x]}"><span>${TYPE_LABEL[x]}</span>${I.plus}</button>`).join('')}</div>
-    ${logged.map(x => `<button class="logline" data-act="edittrain" data-id="${esc(x.id)}"><span>${I.check}${esc(TYPE_LABEL[x.type] || x.type)}</span><small>${esc(x.minutes)} min${x.intensity ? ' · RPE ' + esc(x.intensity) : ''}</small>${I.chev}</button>`).join('')}
+    <div class="row head"><h2>Log training</h2><small>${logged.length ? plural(logged.length, 'session') + T(' today', ' danas') : acts.length ? 'One tap · undo available' : ''}</small></div>
+    ${acts.length ? `<div class="quickgrid n${acts.length === 4 ? 2 : Math.min(3, acts.length)}">${acts.map(a => `<button class="quick" data-act="quick" data-type="${esc(a.id)}" aria-label="${T('Log session now:', 'Upiši trening sada:')} ${esc(actName(a.id))}"><span>${esc(actName(a.id))}</span>${I.plus}</button>`).join('')}</div>`
+      : `<button class="linkrow" data-act="acts"><span>${T('Add the activities you train, from suggestions or your own', 'Dodaj aktivnosti koje treniraš, iz predloga ili svoje')}</span>${I.chev}</button>`}
+    ${logged.map(x => `<button class="logline" data-act="edittrain" data-id="${esc(x.id)}"><span>${I.check}${esc(actName(x.type))}</span><small>${esc(x.minutes)} min${x.intensity ? ' · RPE ' + esc(x.intensity) : ''}</small>${I.chev}</button>`).join('')}
   </section>
   ${bodyHtml()}
   ${evening ? '' : checkin}
   ${numbersHtml()}
   ${ex.length ? `<section class="block"><div class="row head"><h2>Next exam</h2>${ex.length > 1 ? `<button class="textbtn" data-view="Study">+${ex.length - 1} ${T('more', 'još')} ›</button>` : ''}</div>${examCard(ex[0], true)}</section>` : ''}
-  <section class="block">
+  ${acts.length || weekRows ? `<section class="block">
     <div class="row head"><h2>This week</h2>${goalRun() > 1 ? `<small>${T(`${goalRun()} weeks on target`, `${plural(goalRun(), 'week')} na cilju`)}</small>` : ''}</div>
-    ${weekRows || `<button class="linkrow" data-act="settings"><span>Set weekly training targets</span>${I.chev}</button>`}
-  </section>
+    ${weekRows || `<button class="linkrow" data-act="acts"><span>Set weekly training targets</span>${I.chev}</button>`}
+  </section>` : ''}
   ${backupDue ? `<button class="linkrow warn" data-act="backup"><span><b>${T('Backup', 'Rezervna kopija')}</b> · ${lb === null ? T('none yet on this device', 'još nijedna na ovom uređaju') : T(`last one ${lb} days ago`, `poslednja pre ${plural(lb, 'day')}`)}</span>${I.chev}</button>` : ''}
   ${kinds.length ? `<details class="quiet"><summary>Record a slip</summary>
     <p class="muted">Recording ends the current streak. Past periods stay in your history and can be corrected in Insights.</p>
@@ -709,19 +824,21 @@ function training() {
   const t = today(), y0 = t.slice(0, 4) + '-01-01', m0 = t.slice(0, 7) + '-01';
   const sum = a => a.reduce((s, x) => s + num(x.minutes), 0);
   const cells = [['This week', sessionsIn(null, weekStart(), t)], ['This month', sessionsIn(null, m0, t)], ['This year', sessionsIn(null, y0, t)]];
+  const fopts = ['All', ...state.activities.filter(a => !a.archived || state.training.some(x => x.type === a.id)).map(a => a.id)];
+  if (!fopts.includes(trainFilter)) trainFilter = 'All';
   const list = [...state.training].filter(x => trainFilter === 'All' || x.type === trainFilter).sort((a, b) => b.date.localeCompare(a.date));
   const groups = {};
   list.forEach(x => (groups[x.date.slice(0, 7)] ||= []).push(x));
   const run = goalRun();
   return `<div class="row title"><h1>Training</h1><button class="btn primary" data-act="train">${I.plus}<span>Log session</span></button></div>
   <section class="panel stats3">${cells.map(([l, a]) => `<div><small>${l}</small><b>${a.length}</b><small>${hours(sum(a))} h</small></div>`).join('')}</section>
-  ${goalTypes().length ? `<p class="muted small center">${run ? T(`Weekly target met ${plural(run, 'week')} in a row`, `Nedeljni cilj ispunjen ${plural(run, 'week')} zaredom`) : T('Weekly target not met yet this week', 'Nedeljni cilj još nije ispunjen ove nedelje')} · ${T('all time', 'ukupno')} ${hours(sum(state.training))} h</p>` : ''}
-  <div class="seg" role="radiogroup" aria-label="Filter">${['All', ...TYPES].map(x => `<button role="radio" aria-checked="${trainFilter === x}" class="${trainFilter === x ? 'on' : ''}" data-act="tfilter" data-t="${x}">${x === 'All' ? 'All' : TYPE_LABEL[x]}</button>`).join('')}</div>
+  <div class="row subline"><p class="muted small">${goalTypes().length ? (run ? T(`Weekly target met ${plural(run, 'week')} in a row`, `Nedeljni cilj ispunjen ${plural(run, 'week')} zaredom`) : T('Weekly target not met yet this week', 'Nedeljni cilj još nije ispunjen ove nedelje')) + ' · ' : ''}${T('all time', 'ukupno')} ${hours(sum(state.training))} h</p><button class="textbtn" data-act="acts">${T('Activities', 'Aktivnosti')} ›</button></div>
+  ${fopts.length > 2 ? `<div class="seg ${fopts.length > 4 ? 'scroll' : ''}" role="radiogroup" aria-label="Filter">${fopts.map(x => `<button role="radio" aria-checked="${trainFilter === x}" class="${trainFilter === x ? 'on' : ''}" data-act="tfilter" data-t="${esc(x)}">${x === 'All' ? 'All' : esc(actName(x))}</button>`).join('')}</div>` : ''}
   ${list.length ? Object.entries(groups).map(([m, a]) => `<section class="group"><div class="row group-head"><h3>${cap(parse(m + '-01').toLocaleDateString(LOC(), { month: 'long', year: 'numeric' }))}</h3><small>${plural(a.length, 'session')} · ${hours(sum(a))} h</small></div>
     <div class="list">${a.map(x => `<button class="item" data-act="edittrain" data-id="${esc(x.id)}">
-      <span class="item-main"><b>${esc(TYPE_LABEL[x.type] || x.type)}</b><small>${esc(x.minutes)} min${x.intensity ? ' · RPE ' + esc(x.intensity) : ''}${x.style ? ' · ' + esc(x.style) : ''}${x.rounds != null && x.type === 'BJJ' ? ' · ' + plural(x.rounds, 'round') : ''}${x.notes ? ' · ' + esc(x.notes.slice(0, 60)) : ''}</small></span>
+      <span class="item-main"><b>${esc(actName(x.type))}</b><small>${esc(x.minutes)} min${x.intensity ? ' · RPE ' + esc(x.intensity) : ''}${x.style ? ' · ' + esc(x.style) : ''}${x.rounds != null ? ' · ' + plural(x.rounds, 'round') : ''}${x.notes ? ' · ' + esc(x.notes.slice(0, 60)) : ''}</small></span>
       <span class="item-date">${esc(fmtShort(x.date))}</span></button>`).join('')}</div></section>`).join('')
-    : `<div class="empty"><b>${trainFilter === 'All' ? T('No sessions yet', 'Još nema treninga') : T('No sessions of this type yet', 'Još nema treninga ove vrste')}</b><p>Use the buttons on Today to log a session in one tap.</p></div>`}`;
+    : `<div class="empty"><b>${trainFilter === 'All' ? T('No sessions yet', 'Još nema treninga') : T('No sessions of this type yet', 'Još nema treninga ove vrste')}</b><p>${activeActs().length ? L('Use the buttons on Today to log a session in one tap.') : T('First add the activities you train.', 'Prvo dodaj aktivnosti koje treniraš.')}</p>${activeActs().length ? '' : `<button class="btn" data-act="acts">${T('Choose activities', 'Izaberi aktivnosti')}</button>`}</div>`}`;
 }
 
 /* ---------- Study ---------- */
@@ -742,10 +859,10 @@ function history() {
     <div class="seg small" role="tablist" aria-label="History view"><button role="tab" aria-selected="${historyMode === 'calendar'}" class="${historyMode === 'calendar' ? 'on' : ''}" data-act="hmode" data-m="calendar">Calendar</button><button role="tab" aria-selected="${historyMode === 'journal'}" class="${historyMode === 'journal' ? 'on' : ''}" data-act="hmode" data-m="journal">Journal</button></div></div>
   ${historyMode === 'calendar' ? calendar() : journal()}`;
 }
-function studyOn(d) { return state.exams.flatMap(e => e.logs.filter(l => l.date === d).map(l => ({ e, l }))); }
+function studyOn(d) { return exams().flatMap(e => e.logs.filter(l => l.date === d).map(l => ({ e, l }))); }
 function monthCells(y, m, mini = false) {
   const offset = (new Date(y, m, 1).getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate(), t = today();
-  const examDays = new Set(state.exams.map(e => e.date));
+  const examDays = new Set(exams().map(e => e.date));
   const blanks = Array.from({ length: offset }, () => mini ? '<i class="blank"></i>' : '<span></span>').join('');
   return blanks + Array.from({ length: n }, (_, i) => {
     const d = day(new Date(y, m, i + 1)), ts = state.training.filter(x => x.date === d), s = dayStatus(d), j = state.journal[d], st = studyOn(d).length;
@@ -769,14 +886,14 @@ function calendar() {
 }
 function dayDetail(d) {
   const ts = state.training.filter(x => x.date === d), j = state.journal[d], past = d <= today();
-  const sts = studyOn(d), exams = state.exams.filter(e => e.date === d);
+  const sts = studyOn(d), dayExams = exams().filter(e => e.date === d);
   show({
     title: fmtLong(d),
     body: `${tracked().map(k => { const s = statusK(k, d); return `<p class="status ${s === 'free' ? 'sober' : s === 'event' ? 'drink' : ''}">${s === 'free' ? KIND[k].free : s === 'event' ? KIND[k].event : `${KIND[k].label}: ${T('no record', 'bez zapisa')}`}</p>`; }).join('')}
-    ${exams.map(e => `<button type="button" class="item exam-item" data-act="exam" data-id="${esc(e.id)}"><span class="item-main"><b>${T('Exam', 'Ispit')} · ${esc(e.name)}</b></span>${I.chev}</button>`).join('')}
+    ${dayExams.map(e => `<button type="button" class="item exam-item" data-act="exam" data-id="${esc(e.id)}"><span class="item-main"><b>${T('Exam', 'Ispit')} · ${esc(e.name)}</b></span>${I.chev}</button>`).join('')}
     <h3 class="sub">Training</h3>
-    ${ts.length ? `<div class="list">${ts.map(x => `<button type="button" class="item" data-act="edittrain" data-id="${esc(x.id)}"><span class="item-main"><b>${esc(TYPE_LABEL[x.type] || x.type)}</b><small>${esc(x.minutes)} min${x.notes ? ' · ' + esc(x.notes.slice(0, 60)) : ''}</small></span>${I.chev}</button>`).join('')}</div>` : '<p class="muted">No sessions.</p>'}
-    ${past ? `<div class="chips">${TYPES.map(x => `<button type="button" class="chip" data-act="train" data-type="${x}" data-date="${d}">+ ${TYPE_LABEL[x]}</button>`).join('')}</div>` : ''}
+    ${ts.length ? `<div class="list">${ts.map(x => `<button type="button" class="item" data-act="edittrain" data-id="${esc(x.id)}"><span class="item-main"><b>${esc(actName(x.type))}</b><small>${esc(x.minutes)} min${x.notes ? ' · ' + esc(x.notes.slice(0, 60)) : ''}</small></span>${I.chev}</button>`).join('')}</div>` : '<p class="muted">No sessions.</p>'}
+    ${past ? `<div class="chips">${activeActs().map(a => `<button type="button" class="chip" data-act="train" data-type="${esc(a.id)}" data-date="${d}">+ ${esc(actName(a.id))}</button>`).join('')}</div>` : ''}
     ${sts.length ? `<h3 class="sub">Study</h3><div class="list">${sts.map(({ e, l }) => `<button type="button" class="item" data-act="exam" data-id="${esc(e.id)}"><span class="item-main"><b>${esc(e.name)}</b><small>${n1(l.amount)} ${unitWord(e.unit, l.amount)}</small></span>${I.chev}</button>`).join('')}</div>` : ''}
     <h3 class="sub">Check-in</h3>
     ${j ? `<button type="button" class="item" data-act="note" data-date="${d}"><span class="item-main"><b>${esc(ratingLine(j) || T('Note', 'Beleška'))}</b><small>${esc((j.notes || '').slice(0, 140) || 'No written note')}</small></span>${I.chev}</button>`
@@ -806,11 +923,12 @@ function insights() {
 
   const N = period <= 30 ? 6 : period === 90 ? 13 : 52;
   const weeks = Array.from({ length: N }, (_, i) => shift(weekStart(), (i - N + 1) * 7));
-  const counts = weeks.map(w => TYPES.map(t => sessionsIn(t, w, shift(w, 6)).length));
+  const cActs = shownActs(weeks[0], end);
+  const counts = weeks.map(w => cActs.map(a => sessionsIn(a.id, w, shift(w, 6)).length));
   const goalTotal = goalTypes().reduce((s, t) => s + state.goals[t], 0);
-  const max = Math.max(1, goalTotal, ...counts.map(a => a[0] + a[1] + a[2]));
+  const max = Math.max(1, goalTotal, ...counts.map(a => a.reduce((x, y) => x + y, 0)));
   const W = 300, H = 110, bw = W / N;
-  const bars = counts.map((a, i) => { let y = H; return a.map((n, k) => { const h = n / max * (H - 6); y -= h; return n ? `<rect class="b-${TYPES[k].toLowerCase()}" x="${(10 + i * bw + bw * 0.18).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.64).toFixed(1)}" height="${h.toFixed(1)}" rx="1.5"/>` : ''; }).join(''); }).join('');
+  const bars = counts.map((a, i) => { let y = H; return a.map((n, k) => { const h = n / max * (H - 6); y -= h; return n ? `<rect class="c${cActs[k].color}" x="${(10 + i * bw + bw * 0.18).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.64).toFixed(1)}" height="${h.toFixed(1)}" rx="1.5"/>` : ''; }).join(''); }).join('');
   const goalY = H - goalTotal / max * (H - 6);
   const labelIdx = N <= 6 ? weeks.map((_, i) => i) : [0, Math.floor(N / 2), N - 1];
   const chart = `<svg class="chart" viewBox="0 0 320 132" role="img" aria-label="Sessions per week">
@@ -844,7 +962,7 @@ function insights() {
     return tr.length && rs.length ? `<tr><th>${ml(m)}</th><td>${avg(tr)}<small> n=${tr.length}</small></td><td>${avg(rs)}<small> n=${rs.length}</small></td></tr>` : '';
   }).join('');
 
-  const sLogs = state.exams.flatMap(e => e.logs.filter(l => l.date >= start && l.date <= end).map(l => ({ ...l, unit: e.unit })));
+  const sLogs = exams().flatMap(e => e.logs.filter(l => l.date >= start && l.date <= end).map(l => ({ ...l, unit: e.unit })));
   const sSums = Object.keys(UNITS).map(u => [u, sLogs.filter(l => l.unit === u).reduce((s, l) => s + l.amount, 0)]).filter(([, n]) => n > 0);
 
   const streakPanels = tracked().map(k => {
@@ -865,13 +983,13 @@ function insights() {
 
   <section class="panel"><p class="eyebrow">${T(`Training · last ${period} days`, `Trening · poslednjih ${period} dana`)}</p>
     <div class="stats3"><div><small>Sessions</small><b>${inP.length}</b></div><div><small>Hours</small><b>${hours(mins)}</b></div><div><small>Per week</small><b>${n1(Math.round(inP.length / (period / 7) * 10) / 10)}</b></div></div>
-    <div class="typelist">${TYPES.map(t => { const a = inP.filter(x => x.type === t); return `<div class="row"><span>${TYPE_LABEL[t]}</span><span class="muted">${plural(a.length, 'session')} · ${hours(a.reduce((s, x) => s + num(x.minutes), 0))} h</span></div>`; }).join('')}</div>
+    <div class="typelist">${shownActs(start, end).map(({ id: t }) => { const a = inP.filter(x => x.type === t); return `<div class="row"><span>${esc(actName(t))}</span><span class="muted">${plural(a.length, 'session')} · ${hours(a.reduce((s, x) => s + num(x.minutes), 0))} h</span></div>`; }).join('')}</div>
     ${evalW ? `<div class="row callout"><span>Weekly target met</span><b>${T(`${metW} of ${plural(evalW, 'week')}`, `${metW} od ${plural(evalW, 'week')}`)}</b></div>` : ''}
   </section>
 
-  <section class="panel"><div class="row"><p class="eyebrow">Sessions per week</p><span class="keys"><i class="k-gym"></i>${T('Str', 'Ter')} <i class="k-bjj"></i>BJJ <i class="k-run"></i>${T('Run', 'Trč')}</span></div>${chart}</section>
+  <section class="panel"><p class="eyebrow">Sessions per week</p>${cActs.length > 1 ? `<div class="keys">${cActs.map(a => `<span><i class="c${a.color}"></i>${esc(actName(a.id))}</span>`).join('')}</div>` : ''}${chart}</section>
 
-  ${state.exams.length ? `<section class="panel"><p class="eyebrow">${T(`Study · last ${period} days`, `Učenje · poslednjih ${period} dana`)}</p>
+  ${exams().length ? `<section class="panel"><p class="eyebrow">${T(`Study · last ${period} days`, `Učenje · poslednjih ${period} dana`)}</p>
     <div class="stats3"><div><small>Study days</small><b>${new Set(sLogs.map(l => l.date)).size}</b></div>${sSums.map(([u, n]) => `<div><small>${UNITS[u].label}</small><b>${n1(n)}</b></div>`).join('') || '<div><small>Logged</small><b>—</b></div>'}</div></section>` : ''}
 
   <section class="panel"><p class="eyebrow">${T(`Check-ins · last ${period} days`, `Dnevni zapisi · poslednjih ${period} dana`)}</p>
@@ -887,9 +1005,12 @@ function insights() {
 }
 
 /* ---------- sheets (bottom modal) ---------- */
-function show({ title, body, submit, onSubmit, foot = '' }) {
+/* back: a function that reopens the parent sheet (settings → sub-sheet). After saving, the parent is shown again. */
+let sheetBack = null;
+function show({ title, body, submit, onSubmit, foot = '', back = null }) {
+  sheetBack = back;
   modal.innerHTML = `<form class="sheet" id="sheet">
-    <header class="sheet-head"><h2 id="modal-title">${esc(title)}</h2><button type="button" class="icon-btn" data-act="close" aria-label="Close">${I.close}</button></header>
+    <header class="sheet-head">${back ? `<button type="button" class="icon-btn back" data-act="back" aria-label="${T('Back', 'Nazad')}">${I.left}</button>` : ''}<h2 id="modal-title">${esc(title)}</h2><button type="button" class="icon-btn" data-act="close" aria-label="Close">${I.close}</button></header>
     <div class="sheet-body">${body}</div>
     ${onSubmit || foot ? `<footer class="sheet-foot"><p class="form-error" role="alert"></p>${foot}${onSubmit ? `<button class="btn primary block" type="submit">${esc(submit || 'Save')}</button>` : ''}</footer>` : ''}
   </form>`;
@@ -905,55 +1026,62 @@ function show({ title, body, submit, onSubmit, foot = '' }) {
     try {
       const r = await onSubmit(new FormData(form));
       if (r === false) { btn.disabled = false; return; }
-      await save(); modal.close(); render();
+      await save(); render();
+      if (back) back(); else modal.close();
       if (r && r.msg) toast(r.msg, r.actions || []);
     } catch (err) { errEl.textContent = L(err.message || 'Could not save.'); btn.disabled = false; }
   };
 }
 const field = (label, name, value = '', type = 'text', extra = '') =>
   `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
-const seg = (name, options, value, label) =>
-  `<div class="seg" role="radiogroup" aria-label="${esc(label)}">${options.map(([v, l]) => `<label class="${String(value ?? '') === String(v) ? 'on' : ''}"><input type="radio" name="${name}" value="${esc(v)}" ${String(value ?? '') === String(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
-const sw = (label, name, on, hint = '') =>
-  `<label class="switch"><span><b>${label}</b>${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" role="switch" name="${name}" ${on ? 'checked' : ''}><i aria-hidden="true"></i></label>`;
+const seg = (name, options, value, label, cls = '') =>
+  `<div class="seg ${cls}" role="radiogroup" aria-label="${esc(label)}">${options.map(([v, l]) => `<label class="${String(value ?? '') === String(v) ? 'on' : ''}"><input type="radio" name="${name}" value="${esc(v)}" ${String(value ?? '') === String(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
+/* reveal: CSS selector of a block shown only while the switch is on */
+const sw = (label, name, on, hint = '', reveal = '') =>
+  `<label class="switch"><span><b>${label}</b>${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" role="switch" name="${name}" ${on ? 'checked' : ''} ${reveal ? `data-reveal="${reveal}"` : ''}><i aria-hidden="true"></i></label>`;
 
 function trainForm(type, t = {}, date = today()) {
-  type = t.type || type || 'Gym';
   const editing = !!t.id;
-  const hasDetails = t.intensity || t.style || (t.rounds != null && t.type === 'BJJ') || t.notes;
+  const opts = state.activities.filter(a => !a.archived || a.id === t.type);
+  if (!opts.length) { actsSheet(null); return; }
+  type = t.type || (opts.some(a => a.id === type) ? type : opts[0].id);
+  const kind = actKind(type);
+  const hasDetails = t.intensity || t.style || t.rounds != null || t.notes;
   show({
     title: editing ? 'Edit session' : 'Log session',
     submit: editing ? 'Save changes' : 'Save session',
-    body: seg('type', TYPES.map(x => [x, TYPE_LABEL[x]]), type, 'Type')
+    body: (opts.length > 1 ? seg('type', opts.map(a => [a.id, actName(a.id)]), type, 'Type', opts.length > 3 ? 'wrap' : '') : `<input type="hidden" name="type" value="${esc(type)}"><p class="onlyact">${esc(actName(type))}</p>`)
       + `<div class="two">${field('Date', 'date', t.date || date, 'date', `required max="${today()}"`)}${field('Minutes', 'minutes', t.minutes || lastMinutes(type), 'number', 'required min="1" max="1440" inputmode="numeric"')}</div>`
       + `<div class="chips">${[30, 45, 60, 75, 90, 120].map(m => `<button type="button" class="chip" data-act="setnum" data-f="minutes" data-v="${m}">${m}</button>`).join('')}</div>`
       + `<details class="optional" ${hasDetails ? 'open' : ''}><summary>Details · optional</summary>
         <label class="field"><span>Intensity (RPE 1–10)</span><select name="intensity"><option value="">Not set</option>${Array.from({ length: 10 }, (_, i) => `<option ${t.intensity === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></label>
-        <div class="bjj" ${type === 'BJJ' ? '' : 'hidden'}><div class="two">
-          <label class="field"><span>Style</span><select name="style"><option value="">Not set</option><option ${t.style === 'Gi' ? 'selected' : ''}>Gi</option><option ${t.style === 'No-Gi' ? 'selected' : ''}>No-Gi</option></select></label>
+        <div class="combat" ${kind === 'combat' || t.rounds != null ? '' : 'hidden'}><div class="two">
+          <label class="field gi" ${type === 'BJJ' || t.style ? '' : 'hidden'}><span>Style</span><select name="style"><option value="">Not set</option><option ${t.style === 'Gi' ? 'selected' : ''}>Gi</option><option ${t.style === 'No-Gi' ? 'selected' : ''}>No-Gi</option></select></label>
           ${field('Sparring rounds', 'rounds', t.rounds ?? '', 'number', 'min="0" max="100" inputmode="numeric"')}</div></div>
-        <label class="field"><span class="notes-label">${notesLabel(type)}</span><textarea name="notes" rows="4">${esc(t.notes)}</textarea></label>
+        <label class="field"><span class="notes-label">${notesLabel(kind)}</span><textarea name="notes" rows="4">${esc(t.notes)}</textarea></label>
       </details>
       ${editing ? `<button type="button" class="btn danger-outline block" data-act="deltrain" data-id="${esc(t.id)}">Delete session</button>` : ''}`,
     onSubmit: f => {
       const ty = f.get('type');
-      if (!TYPES.includes(ty)) throw Error('Choose a type.');
+      if (!actById(ty)) throw Error('Choose a type.');
+      const combat = actKind(ty) === 'combat';
       const d = f.get('date');
       if (!d || d > today()) throw Error('Choose a date up to today.');
       const minutes = num(f.get('minutes'));
       if (minutes < 1 || minutes > 1440) throw Error('Minutes must be between 1 and 1440.');
       const x = { ...t, id: t.id || crypto.randomUUID(), type: ty, date: d, minutes,
         intensity: f.get('intensity') ? num(f.get('intensity')) : null,
-        style: ty === 'BJJ' && f.get('style') ? f.get('style') : null,
-        rounds: ty === 'BJJ' && f.get('rounds') !== '' ? num(f.get('rounds')) : null,
+        // hidden fields keep what the session already had
+        style: ty === 'BJJ' || t.style ? (f.get('style') || null) : null,
+        rounds: combat || t.rounds != null ? (f.get('rounds') !== '' && f.get('rounds') !== null ? num(f.get('rounds')) : null) : null,
         notes: f.get('notes') || '' };
       state.training = state.training.filter(a => a.id !== x.id);
       state.training.push(x);
-      return { msg: editing ? 'Session updated' : T(`${TYPE_LABEL[ty]} · ${minutes} min saved`, `${TYPE_LABEL[ty]} · ${minutes} min sačuvano`) };
+      return { msg: editing ? 'Session updated' : T(`${actName(ty)} · ${minutes} min saved`, `${actName(ty)} · ${minutes} min sačuvano`) };
     }
   });
 }
-const notesLabel = ty => ty === 'Gym' ? 'Exercises, sets, reps, weights' : ty === 'BJJ' ? 'Techniques and notes' : 'Distance and notes';
+const notesLabel = k => k === 'strength' ? 'Exercises, sets, reps, weights' : k === 'combat' ? 'Techniques and notes' : k === 'cardio' ? 'Distance and notes' : T('Notes', 'Beleške');
 const lastMinutes = type => [...state.training].filter(x => x.type === type).sort((a, b) => b.date.localeCompare(a.date))[0]?.minutes || 60;
 
 async function quickLog(type) {
@@ -961,7 +1089,7 @@ async function quickLog(type) {
   state.training.push(x);
   await save(); render();
   const wk = sessionsIn(type, weekStart(), today()).length, gl = state.goals[type];
-  toast(gl ? T(`${TYPE_LABEL[type]} logged · ${wk} of ${gl} this week`, `${TYPE_LABEL[type]} upisan · ${wk} od ${gl} ove nedelje`) : T(`${TYPE_LABEL[type]} · ${x.minutes} min logged`, `${TYPE_LABEL[type]} · ${x.minutes} min upisano`), [
+  toast(gl ? T(`${actName(type)} logged · ${wk} of ${gl} this week`, `${actName(type)} upisan · ${wk} od ${gl} ove nedelje`) : T(`${actName(type)} · ${x.minutes} min logged`, `${actName(type)} · ${x.minutes} min upisano`), [
     { label: 'Edit', fn: () => trainForm(type, state.training.find(a => a.id === x.id)) },
     { label: 'Undo', fn: async () => { state.training = state.training.filter(a => a.id !== x.id); await save(); render(); toast('Session removed'); } }
   ]);
@@ -972,7 +1100,7 @@ function noteForm(d) {
   show({
     title: d === today() ? T('Check-in · today', 'Dnevni zapis · danas') : T('Check-in · ', 'Dnevni zapis · ') + fmt(d),
     submit: 'Save check-in',
-    body: METRICS.map(m => `<div class="rate"><div class="row"><b>${ml(m)}</b><small>${HIGH_IS_BAD.includes(m) ? '1 low · 5 high' : '1 poor · 5 great'}</small></div>
+    body: METRICS.filter(m => metricsNow().includes(m) || j[m]).map(m => `<div class="rate"><div class="row"><b>${ml(m)}</b><small>${HIGH_IS_BAD.includes(m) ? '1 low · 5 high' : '1 poor · 5 great'}</small></div>
       ${seg(m, [['', '–'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5']], j[m] ?? '', m)}</div>`).join('')
       + `<details class="optional" ${j.notes || j.tags ? 'open' : ''}><summary>Note · optional</summary>
         <label class="field"><span>Reflection</span><textarea name="notes" rows="5" placeholder="What happened? What did you learn?">${esc(j.notes)}</textarea></label>
@@ -980,7 +1108,7 @@ function noteForm(d) {
       ${state.journal[d] ? `<button type="button" class="btn danger-outline block" data-act="delnote" data-date="${d}">Delete check-in</button>` : ''}`,
     onSubmit: f => {
       const x = { ...j, notes: f.get('notes') || '', tags: f.get('tags') || '' };
-      METRICS.forEach(m => { const v = num(f.get(m), NaN); x[m] = v >= 1 && v <= 5 ? v : null; });
+      METRICS.forEach(m => { if (!f.has(m)) return; const v = num(f.get(m), NaN); x[m] = v >= 1 && v <= 5 ? v : null; });
       if (!x.notes.trim() && !x.tags.trim() && METRICS.every(m => !x[m])) throw Error('Add at least one rating or a note.');
       state.journal[d] = x;
       return { msg: 'Check-in saved' };
@@ -1052,63 +1180,124 @@ function timelineSheet(k) {
   });
 }
 
+/* ---------- settings: a short menu; each row opens one focused sheet ---------- */
+const sinceText = iso => T(`since ${fmt(day(iso))}`, `od ${fmt(day(iso))}`);
 function settingsForm() {
-  const lb = state.lastBackup ? daysBetween(today(), day(state.lastBackup)) : null, s = state.smoking;
+  const lb = state.lastBackup ? daysBetween(today(), day(state.lastBackup)) : null, s = state.smoking, acts = activeActs();
+  const onOff = on => `<span class="state ${on ? 'on' : ''}">${on ? T('On', 'Uključeno') : T('Off', 'Isključeno')}</span>`;
+  const row = (act, title, sub, right = '', extra = '') => `<button type="button" class="item" data-act="${act}" ${extra}><span class="item-main"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</span>${right}${I.chev}</button>`;
   show({
-    title: 'Settings', submit: 'Save settings',
-    body: `<h3 class="sub">Language</h3>
-      ${seg('lang', [['en', 'English'], ['sr', 'Srpski']], LANG, 'Language')}
-      <h3 class="sub">Timers</h3>
-      ${sw('Alcohol-free timer', 'trackAlcohol', state.tracks.alcohol)}
-      ${sw('Smoke-free timer', 'trackSmoking', state.tracks.smoking && !!s.start)}
-      <div class="grp grp-alcohol" ${state.tracks.alcohol ? '' : 'hidden'}>
-        <h3 class="sub">Alcohol</h3>
-        <div class="two">${field('Alcohol-free since', 'start', toLocalInput(state.start), 'datetime-local')}${field('Goal (days)', 'target', state.target, 'number', 'min="1" max="10000" inputmode="numeric"')}</div>
-        <div class="two">${field('Beers per week before', 'drinks', state.drinks, 'number', 'min="0" step="0.5" inputmode="decimal"')}${field('Spent per week (RSD)', 'spend', state.spend, 'number', 'min="0" inputmode="numeric"')}</div>
-        ${field('Calories per beer (500 ml ≈ 215)', 'beerCalories', beerCalories(), 'number', 'min="0" max="2000" step="1" inputmode="numeric"')}
+    title: L('Settings'),
+    body: `<h3 class="sub">${T('What you track', 'Šta pratiš')}</h3>
+      <div class="list">
+        ${row('acts', T('Training', 'Trening'), acts.length ? esc(acts.map(a => actName(a.id)).join(', ')) : T('No activities yet', 'Još nema aktivnosti'))}
+        ${row('habit', T('Alcohol-free timer', 'Tajmer bez alkohola'), state.tracks.alcohol ? sinceText(state.start) : T('Days without alcohol, money saved, body changes', 'Dani bez alkohola, ušteđen novac, promene u telu'), onOff(state.tracks.alcohol), 'data-k="alcohol"')}
+        ${row('habit', T('Smoke-free timer', 'Tajmer bez cigareta'), state.tracks.smoking && s.start ? sinceText(s.start) : T('Days without cigarettes, money saved, body changes', 'Dani bez cigareta, ušteđen novac, promene u telu'), onOff(state.tracks.smoking && !!s.start), 'data-k="smoking"')}
+        <button type="button" class="item" data-act="studymod" role="switch" aria-checked="${studyMod()}"><span class="item-main"><b>${T('Exams and study', 'Ispiti i učenje')}</b><small>${T('Countdown and progress for each exam', 'Odbrojavanje i napredak za svaki ispit')}</small></span><span class="switch-vis ${studyMod() ? 'on' : ''}" aria-hidden="true"></span></button>
       </div>
-      <div class="grp grp-smoking" ${state.tracks.smoking && s.start ? '' : 'hidden'}>
-        <h3 class="sub">Smoking</h3>
-        <div class="two">${field('Smoke-free since', 'sStart', s.start ? toLocalInput(s.start) : '', 'datetime-local')}${field('Goal (days)', 'sTarget', s.target, 'number', 'min="1" max="10000" inputmode="numeric"')}</div>
-        <div class="three">${field('Cigarettes / day before', 'sPerDay', s.perDay, 'number', 'min="0" max="200" inputmode="numeric"')}${field('Pack price (RSD)', 'sPackPrice', s.packPrice, 'number', 'min="0" inputmode="numeric"')}${field('Per pack', 'sPerPack', s.perPack, 'number', 'min="1" max="100" inputmode="numeric"')}</div>
-      </div>
-      <h3 class="sub">Weekly training targets</h3>
-      <div class="three">${TYPES.map(t => field(TYPE_LABEL[t], t, state.goals[t], 'number', 'min="0" max="21" inputmode="numeric"')).join('')}</div>
-      <h3 class="sub">Data</h3>
-      <p class="muted small">Encrypted backup file. Keep it in Files or iCloud Drive. It opens only with the passphrase used when it was made.</p>
+      <h3 class="sub">Language</h3>
+      <div class="seg">${[['en', 'English'], ['sr', 'Srpski']].map(([v, l]) => `<button type="button" class="${LANG === v ? 'on' : ''}" data-act="lang" data-l="${v}" aria-pressed="${LANG === v}">${l}</button>`).join('')}</div>
+      <h3 class="sub">${T('Backup', 'Rezervna kopija')}</h3>
+      <p class="muted small">${lb === null ? L('No backup made on this device yet.') : lb === 0 ? T('Last backup today.', 'Poslednja rezervna kopija: danas.') : T(`Last backup ${plural(lb, 'day')} ago.`, `Poslednja rezervna kopija pre ${plural(lb, 'day')}.`)} ${T('The file opens only with the passphrase used when it was made.', 'Fajl se otvara samo lozinkom koja je važila kad je napravljen.')}</p>
       <div class="two"><button type="button" class="btn" data-act="backup">Create backup</button><button type="button" class="btn" data-act="restore">Restore…</button></div>
-      <p class="muted small">${lb === null ? 'No backup made on this device yet.' : lb === 0 ? T('Last backup today.', 'Poslednja rezervna kopija: danas.') : T(`Last backup ${plural(lb, 'day')} ago.`, `Poslednja rezervna kopija pre ${plural(lb, 'day')}.`)}</p>
-      <h3 class="sub">Privacy</h3>
-      <p class="muted small">Records are encrypted on this device (AES-GCM, key from your passphrase via PBKDF2, 600,000 rounds). Lock removes the key from memory; the app also locks after 5 minutes in the background. While unlocked, anyone holding your phone can read the app.</p>
-      <p class="version">Disciplina v${APP_VERSION}</p>`,
+      <details class="optional"><summary>Privacy</summary>
+        <p class="muted small">Records are encrypted on this device (AES-GCM, key from your passphrase via PBKDF2, 600,000 rounds). Lock removes the key from memory; the app also locks after 5 minutes in the background. While unlocked, anyone holding your phone can read the app.</p></details>
+      <p class="version">Disciplina v${APP_VERSION}</p>`
+  });
+}
+
+/* one timer (alcohol or smoking): on/off, start, goal, and the old habit for the money-saved numbers */
+function habitForm(k) {
+  const alc = k === 'alcohol', s = state.smoking, on = alc ? state.tracks.alcohol : state.tracks.smoking && !!s.start;
+  const neverUsed = alc ? !state.tracks.alcohol && !state.previous.length && !state.drinking.length : !s.start;
+  const startVal = alc ? (neverUsed ? toLocalInput(new Date()) : toLocalInput(state.start)) : (s.start ? toLocalInput(s.start) : toLocalInput(new Date()));
+  const target = alc ? state.target : s.target;
+  show({
+    title: alc ? T('Alcohol-free timer', 'Tajmer bez alkohola') : T('Smoke-free timer', 'Tajmer bez cigareta'),
+    submit: 'Save', back: settingsForm,
+    body: `${sw(alc ? T('Track alcohol-free days', 'Prati dane bez alkohola') : T('Track smoke-free days', 'Prati dane bez cigareta'), 'on', on, T('Turning it off only hides it. Your history stays.', 'Isključivanje ga samo sakriva. Istorija ostaje.'), '.grp-h')}
+      <div class="grp grp-h" ${on ? '' : 'hidden'}>
+        ${field(alc ? T('Alcohol-free since', 'Bez alkohola od') : T('Smoke-free since', 'Bez cigareta od'), 'start', startVal, 'datetime-local')}
+        ${field(T('Goal in days', 'Cilj u danima'), 'target', target, 'number', 'min="1" max="10000" inputmode="numeric"')}
+        <div class="chips tight">${[30, 60, 90, 180, 365].map(m => `<button type="button" class="chip" data-act="setnum" data-f="target" data-v="${m}">${m}</button>`).join('')}</div>
+        <h3 class="sub">${T('Before you stopped · optional', 'Pre nego što si prestao · opciono')}</h3>
+        <p class="muted small gap">${T('Used only to show money and ' + (alc ? 'drinks' : 'cigarettes') + ' you no longer spend.', 'Koristi se samo da pokaže novac i ' + (alc ? 'pića' : 'cigarete') + ' koje više ne trošiš.')}</p>
+        ${alc
+          ? `<div class="two">${field(T('Beers per week', 'Piva nedeljno'), 'drinks', state.drinks || '', 'number', 'min="0" step="0.5" inputmode="decimal" placeholder="0"')}${field(`${T('Spent per week', 'Potrošeno nedeljno')} (${esc(cur())})`, 'spend', state.spend || '', 'number', 'min="0" inputmode="numeric" placeholder="0"')}</div>`
+          : `<div class="two">${field(T('Cigarettes per day', 'Cigareta dnevno'), 'perDay', s.perDay || '', 'number', 'min="0" max="200" inputmode="numeric" placeholder="0"')}${field(`${T('Pack price', 'Cena paklice')} (${esc(cur())})`, 'packPrice', s.packPrice || '', 'number', 'min="0" inputmode="numeric" placeholder="0"')}</div>`}
+        <details class="optional"><summary>${T('More', 'Još')}</summary>
+          ${alc ? field('Calories per beer (500 ml ≈ 215)', 'beerCalories', beerCalories(), 'number', 'min="0" max="2000" step="1" inputmode="numeric"')
+                : field(T('Cigarettes per pack', 'Cigareta u paklici'), 'perPack', s.perPack, 'number', 'min="1" max="100" inputmode="numeric"')}
+          ${field(T('Currency', 'Valuta'), 'currency', cur(), 'text', 'maxlength="6" autocomplete="off"')}
+        </details>
+      </div>`,
     onSubmit: f => {
-      const ta = f.get('trackAlcohol') === 'on', ts = f.get('trackSmoking') === 'on';
+      const want = f.get('on') === 'on';
       const lastEnd = arr => arr.reduce((m, p) => !m || p.end > m ? p.end : m, null);
-      // alcohol (fields always kept, even when the timer is hidden)
-      const d = new Date(f.get('start'));
-      if (isNaN(d) || d > new Date()) throw Error('Alcohol-free start must be a past date.');
-      const le = lastEnd(state.previous);
-      if (le && d < new Date(le)) throw Error(T(`Alcohol-free start overlaps an earlier period that ended ${fmt(day(le))}.`, `Početak se preklapa sa ranijim periodom koji je završen ${fmt(day(le))}.`));
-      // smoking
-      let sStart = s.start;
-      if (ts) {
-        const sd = new Date(f.get('sStart'));
-        if (!f.get('sStart') || isNaN(sd)) throw Error('Set when you became smoke-free.');
-        if (sd > new Date()) throw Error('Smoke-free start cannot be in the future.');
-        const sle = lastEnd(s.previous);
-        if (sle && sd < new Date(sle)) throw Error(T(`Smoke-free start overlaps an earlier period that ended ${fmt(day(sle))}.`, `Početak se preklapa sa ranijim periodom koji je završen ${fmt(day(sle))}.`));
-        sStart = sd.toISOString();
+      const tgt = Math.max(1, Math.round(num(f.get('target'), target)));
+      const c = String(f.get('currency') || '').trim().slice(0, 6);
+      if (want) {
+        const d = new Date(f.get('start'));
+        if (!f.get('start') || isNaN(d)) throw Error(alc ? 'Alcohol-free start must be a past date.' : 'Set when you became smoke-free.');
+        if (d > new Date()) throw Error(alc ? 'Alcohol-free start must be a past date.' : 'Smoke-free start cannot be in the future.');
+        const le = lastEnd(alc ? state.previous : s.previous);
+        if (le && d < new Date(le)) throw Error(T(`The start overlaps an earlier period that ended ${fmt(day(le))}.`, `Početak se preklapa sa ranijim periodom koji je završen ${fmt(day(le))}.`));
+        if (alc) state.start = d.toISOString(); else s.start = d.toISOString();
       }
-      state.start = d.toISOString();
-      state.target = Math.max(1, num(f.get('target'), state.target));
-      state.drinks = Math.max(0, num(f.get('drinks')));
-      state.spend = Math.max(0, num(f.get('spend')));
-      state.beerCalories = Math.max(0, num(f.get('beerCalories'), 215));
-      state.tracks.alcohol = ta; state.tracks.smoking = ts && !!sStart;
-      Object.assign(s, { start: sStart, target: Math.max(1, num(f.get('sTarget'), s.target)), perDay: Math.max(0, num(f.get('sPerDay'))), packPrice: Math.max(0, num(f.get('sPackPrice'))), perPack: Math.max(1, num(f.get('sPerPack'), 20)) });
-      TYPES.forEach(t => state.goals[t] = Math.max(0, num(f.get(t))));
-      if (f.get('lang')) setLang(f.get('lang'));
+      if (alc) {
+        state.tracks.alcohol = want; state.target = tgt;
+        state.drinks = Math.max(0, num(f.get('drinks'))); state.spend = Math.max(0, num(f.get('spend')));
+        state.beerCalories = Math.max(0, num(f.get('beerCalories'), 215));
+      } else {
+        state.tracks.smoking = want && !!s.start;
+        Object.assign(s, { target: tgt, perDay: Math.max(0, num(f.get('perDay'))), packPrice: Math.max(0, num(f.get('packPrice'))), perPack: Math.max(1, num(f.get('perPack'), 20)) });
+      }
+      if (c) state.currency = c;
+      if (!want && heroKind === k) heroKind = null;
       return { msg: 'Settings saved' };
+    }
+  });
+}
+
+/* the activity list: tap one to edit it, tap a suggestion to add it */
+function actsSheet(back = sheetBack) {
+  const acts = activeActs();
+  const sugg = [...PRESETS.map(p => p.id), ...state.activities.filter(a => a.archived && !presetOf(a.id)).map(a => a.id)].filter(id => !acts.some(a => a.id === id));
+  show({
+    title: T('Training activities', 'Aktivnosti'), back,
+    body: `<p class="muted small gap">${T('Each activity gets a one-tap button on Today. A weekly target is optional.', 'Svaka aktivnost dobija dugme na ekranu Danas. Nedeljni cilj je opcion.')}</p>
+      ${acts.length ? `<div class="list">${acts.map(a => `<button type="button" class="item" data-act="editact" data-id="${esc(a.id)}"><i class="dot c${a.color}" aria-hidden="true"></i><span class="item-main"><b>${esc(actName(a.id))}</b><small>${state.goals[a.id] ? T(`${state.goals[a.id]} per week`, `${state.goals[a.id]} nedeljno`) : T('No weekly target', 'Bez nedeljnog cilja')} · ${esc(kindLabel(a.kind))}</small></span>${I.chev}</button>`).join('')}</div>`
+        : `<div class="empty inline"><b>${T('No activities yet', 'Još nema aktivnosti')}</b><p>${T('Pick from the suggestions or add your own.', 'Izaberi iz predloga ili dodaj svoju.')}</p></div>`}
+      ${sugg.length ? `<h3 class="sub">${T('Suggestions · tap to add', 'Predlozi · dodir za dodavanje')}</h3><div class="chips">${sugg.map(id => `<button type="button" class="chip" data-act="addact" data-id="${esc(id)}">+ ${esc(actName(id))}</button>`).join('')}</div>` : ''}
+      <button type="button" class="btn block" data-act="newact">${I.plusS}<span>${T('Your own activity', 'Svoja aktivnost')}</span></button>`,
+    foot: `<button type="button" class="btn primary block" data-act="done">${T('Done', 'Gotovo')}</button>`
+  });
+}
+function actForm(a = null) {
+  const back = sheetBack, editing = !!a, goal = editing ? state.goals[a.id] || 0 : 0;
+  const n = editing ? state.training.filter(x => x.type === a.id).length : 0;
+  show({
+    title: editing ? actName(a.id) : T('New activity', 'Nova aktivnost'), submit: editing ? 'Save' : T('Add activity', 'Dodaj aktivnost'),
+    back: () => actsSheet(back),
+    body: `${field(T('Name', 'Naziv'), 'name', editing ? actName(a.id) : '', 'text', `required maxlength="40" autocomplete="off" placeholder="${T('e.g. Tennis', 'npr. Tenis')}"`)}
+      <div class="fieldlabel">${T('Kind', 'Vrsta')}</div>
+      ${seg('kind', ACT_KINDS.map(k => [k, kindLabel(k)]), editing ? a.kind : 'other', 'Kind', 'wrap two-col')}
+      <p class="muted small unit-hint">${T('Sets the note prompt. Combat sports also get sparring rounds.', 'Određuje polje za beleške. Borilački sportovi dobijaju i sparing runde.')}</p>
+      <div class="fieldlabel">${T('Weekly target', 'Nedeljni cilj')}</div>
+      ${seg('goal', [[0, '–'], ...Array.from({ length: 7 }, (_, i) => [i + 1, String(i + 1)]), ...(goal > 7 ? [[goal, String(goal)]] : [])], goal, 'Weekly target', 'num')}
+      ${editing ? `<button type="button" class="btn danger-outline block" data-act="removeact" data-id="${esc(a.id)}">${T('Remove from my activities', 'Ukloni iz mojih aktivnosti')}</button>
+        <p class="muted small center gap-top">${n ? T(`Sessions already logged (${n}) stay in your history.`, `Već upisani treninzi (${n}) ostaju u istoriji.`) : T('It has no sessions yet.', 'Još nema treninga.')}</p>` : ''}`,
+    onSubmit: f => {
+      const name = String(f.get('name') || '').trim().slice(0, 40), kind = ACT_KINDS.includes(f.get('kind')) ? f.get('kind') : 'other';
+      if (!name) throw Error(T('Name the activity.', 'Unesi naziv aktivnosti.'));
+      if (activeActs().some(x => x !== a && actName(x.id).toLowerCase() === name.toLowerCase())) throw Error(T('You already have this activity.', 'Ova aktivnost već postoji.'));
+      let x = a;
+      if (!x) { x = { id: 'c-' + crypto.randomUUID(), kind, name, archived: false, color: nextColor() }; state.activities.push(x); }
+      const p = presetOf(x.id);
+      x.name = p && (name === p.en || name === p.sr) ? null : name; // a suggestion keeps following the language
+      x.kind = kind;
+      state.goals[x.id] = Math.max(0, Math.min(21, num(f.get('goal'))));
+      return { msg: editing ? T('Activity saved', 'Aktivnost sačuvana') : T(`${name} added`, `${name} dodata`) };
     }
   });
 }
@@ -1211,6 +1400,27 @@ document.addEventListener('click', async e => {
   switch (a) {
     case 'toast': { const act = toastActions[+b.dataset.i]; hideToast(); if (act) await act.fn(); break; }
     case 'close': modal.close(); break;
+    case 'back': case 'done': if (sheetBack) sheetBack(); else modal.close(); break;
+    case 'habit': if (KINDS.includes(k)) habitForm(k); break;
+    case 'acts': actsSheet(modal.open && b.closest('dialog') ? settingsForm : null); break;
+    case 'editact': { const x = actById(b.dataset.id); if (x) actForm(x); break; }
+    case 'newact': actForm(); break;
+    case 'addact': {
+      const x = addActivity(b.dataset.id); await save(); render(); actsSheet(sheetBack);
+      toast(T(`${actName(x.id)} added`, `${actName(x.id)} dodata`)); break;
+    }
+    case 'removeact': {
+      const x = actById(b.dataset.id); if (!x) break;
+      const used = state.training.some(t => t.type === x.id);
+      // with sessions it is only hidden, so history keeps its name; an unused custom one is removed outright
+      if (used || presetOf(x.id)) x.archived = true;
+      else { state.activities = state.activities.filter(a => a !== x); delete state.goals[x.id]; }
+      if (trainFilter === x.id) trainFilter = 'All';
+      const back = sheetBack; await save(); render(); if (back) back(); else modal.close();
+      toast(T(`${actName(x.id)} removed`, `${actName(x.id)} uklonjena`)); break;
+    }
+    case 'studymod': state.modules.study = !studyMod(); await save(); render(); settingsForm(); break;
+    case 'lang': setLang(b.dataset.l); render(); settingsForm(); break;
     case 'lock': await lock(); break;
     case 'settings': settingsForm(); break;
     case 'hero': heroKind = k; render(); break;
@@ -1266,19 +1476,17 @@ document.addEventListener('change', e => {
   const r = e.target;
   if (r.type === 'radio') {
     r.closest('.seg')?.querySelectorAll('label').forEach(l => l.classList.toggle('on', l.contains(r) && r.checked));
-    if (r.name === 'type') {
-      const bj = modal.querySelector('.bjj'); if (bj) bj.hidden = r.value !== 'BJJ';
-      const nl = modal.querySelector('.notes-label'); if (nl) nl.textContent = L(notesLabel(r.value));
+    if (r.name === 'type' && modal.open) {
+      const kd = actKind(r.value), cb = modal.querySelector('.combat'), gi = modal.querySelector('.gi');
+      if (cb) cb.hidden = kd !== 'combat' && !modal.querySelector('input[name=rounds]')?.value;
+      if (gi) gi.hidden = r.value !== 'BJJ' && !modal.querySelector('select[name=style]')?.value;
+      const nl = modal.querySelector('.notes-label'); if (nl) nl.textContent = L(notesLabel(kd));
     }
     if (r.name === 'unit') { const h = modal.querySelector('.unit-hint'); if (h && UNITS_EN[r.value]) h.textContent = UNITS[r.value].hint; }
   }
-  if (r.name === 'trackAlcohol') modal.querySelector('.grp-alcohol').hidden = !r.checked;
-  if (r.name === 'trackSmoking') {
-    modal.querySelector('.grp-smoking').hidden = !r.checked;
-    const inp = modal.querySelector('input[name=sStart]');
-    if (r.checked && inp && !inp.value) inp.value = toLocalInput(new Date());
-  }
+  if (r.dataset.reveal) { const g = (r.closest('dialog, #app') || document).querySelector(r.dataset.reveal); if (g) g.hidden = !r.checked; }
 });
+modal.addEventListener('close', () => { sheetBack = null; });
 document.addEventListener('input', e => { if (e.target.id === 'search') { search = e.target.value; $('#jlist').innerHTML = journalList(); localize($('#jlist')); } });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now();

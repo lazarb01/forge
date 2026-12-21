@@ -1,4 +1,4 @@
-/* DISCIPLINA v2.3 — matte, quiet, one accent */
+/* DISCIPLINA v2.6 — matte, quiet, one accent */
 :root{
   color-scheme:dark;
   --bg:#0d0f0c; --surface:#151813; --surface-2:#1c2019; --line:#252a22; --line-2:#343b30;
@@ -367,3 +367,49 @@ details.optional[open] summary{margin-bottom:8px}
 .numbers span{font-size:13px;color:var(--ink-2);margin-top:4px;line-height:1.3}
 .numbers small{font-size:12px;color:var(--accent);margin-top:auto;padding-top:6px}
 .langbtn{display:block;margin:6px auto 0;min-height:40px;padding:0 14px;font-size:13px;font-weight:600;color:var(--muted);border-radius:10px}
+
+/* ---------- v2.6: your own activities, settings menu, setup ---------- */
+.quickgrid.n1{grid-template-columns:1fr}.quickgrid.n2{grid-template-columns:1fr 1fr}
+.quickgrid.n1 .quick{min-height:64px;flex-direction:row;align-items:center}
+.quick span{overflow-wrap:anywhere}
+.seg.scroll{overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.seg.scroll::-webkit-scrollbar{display:none}
+.seg.scroll>button{flex:0 0 auto;padding:0 14px;white-space:nowrap}
+.seg.wrap{flex-wrap:wrap}
+.seg.wrap>label{flex:1 0 calc(33.33% - 3px);padding:0 6px}
+.seg.two-col>label{flex-basis:calc(50% - 3px)}
+.seg.num>label{min-height:44px;font-variant-numeric:tabular-nums}
+.c0{fill:var(--accent);background:var(--accent)}
+.c1{fill:var(--ink-2);background:var(--ink-2)}
+.c2{fill:var(--faint);background:var(--faint)}
+.c3{fill:var(--olive-2);background:var(--olive-2)}
+.c4{fill:#9a8456;background:#9a8456}
+.c5{fill:#6f8189;background:#6f8189}
+.dot{flex:none;width:10px;height:10px;border-radius:3px}
+.keys{flex-wrap:wrap;gap:4px 10px}
+.keys span{display:inline-flex;align-items:center;gap:5px}
+.keys i{margin-left:0}
+.item .state{font-size:13px;color:var(--faint);white-space:nowrap}
+.item .state.on{color:var(--accent)}
+.switch-vis{flex:none;width:50px;height:30px;border-radius:15px;background:var(--line-2);position:relative}
+.switch-vis::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:var(--ink-2)}
+.switch-vis.on{background:var(--olive-2)}
+.switch-vis.on::after{transform:translateX(20px);background:var(--accent)}
+.sheet-head .back{margin-left:-12px;margin-right:-6px}
+.sheet-head h2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gap{margin:0 0 12px}.gap-top{margin-top:8px}
+.chips.tight{margin-top:-6px}
+.onlyact{font-weight:650;margin:0 0 14px}
+.subline{margin:-4px 2px 14px}
+.subline p{flex:1}
+.chips.pick .chip{display:inline-flex;align-items:center;cursor:pointer;position:relative}
+.chips.pick input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.chips.pick .chip:has(input:checked){background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.chips.pick .chip:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+main.setup{padding-bottom:calc(env(safe-area-inset-bottom) + 28px)}
+main.setup h1{font-size:26px;margin:6px 0 6px}
+main.setup .lead{margin:0 0 18px}
+main.setup .panel h2{margin-bottom:4px}
+main.setup .switch:last-of-type{border-bottom:0}
+main.setup .grp .field{margin:10px 0 6px}
+.grp-h{margin-top:12px}

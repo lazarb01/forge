@@ -1,6 +1,6 @@
 # Disciplina (repo: forge)
 
-Private, local-first discipline log: alcohol-free and/or smoke-free timers with a sourced body timeline, training (gym, BJJ, run), exam preparation, daily check-ins, history and insights.
+Private, local-first discipline log: alcohol-free and/or smoke-free timers with a sourced body timeline, training (your own activities: pick from suggestions or add any), exam preparation, daily check-ins, history and insights.
 No accounts, no backend, no analytics, no external scripts.
 
 ## Run locally (Mac)
@@ -18,6 +18,7 @@ Settings → Language switches the whole app between English and Serbian (Latin)
 - Records live in localStorage under the key `forge-v1` as `{salt, iv, data}` (base64).
 - Encryption: AES-GCM-256 with a fresh 12-byte IV per save; key from the passphrase via PBKDF2-SHA256, 600,000 iterations, 16-byte random salt. The key is non-extractable and only in memory.
 - Lock removes the key from memory. The app auto-locks after 5 minutes in the background. While unlocked, anyone holding the phone can read it.
+- Schema 4 (v2.6) adds `activities` (your list; sessions keep the activity id in `type`, the original ids `Gym`, `BJJ`, `Run` are unchanged), `modules.study` and `currency`. Records from earlier versions get the three original activities, so nothing changes for them. Removing an activity only hides it; its sessions stay.
 - Schema 3 (v2.4) adds `tracks`, `smoking` and `exams`; alcohol keeps its original v1 fields (`start`, `previous`, `drinking`).
 - Records carry `schemaVersion`. `migrate()` in app.js upgrades older records on unlock; it is idempotent and never deletes records. Before the first migration and before any restore, an encrypted copy of the previous records is kept under `forge-v1-safety-*`.
 - Backup (Settings → Create backup) is an exact copy of the encrypted record (`.forge`). It opens only with the passphrase that was active when it was made. Backups from every earlier version restore.
